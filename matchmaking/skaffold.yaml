@@ -6,18 +6,15 @@ metadata:
 build:
   artifacts:
     - image: ghcr.io/purplepudding/bricks/matchmaking
+      context: ../
       ko:
-        main: ./cmd/matchmaking
+        main: ./matchmaking/cmd/matchmaking
         dependencies:
           paths:
-            - cmd
-            - config
-            - deploy
-            - internal
-            - service
-            - ../lib
-            - ../go.mod
-            - ../go.sum
+            - matchmaking
+            - lib
+            - go.mod
+            - go.sum
 
 manifests:
   kustomize:

@@ -3,6 +3,7 @@ package test
 import (
 	"context"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,7 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 func TestIntegration_RequestMatch_CanSuccessfullyMatch(t *testing.T) {
@@ -60,65 +63,148 @@ func TestIntegration_RequestMatch_CanSuccessfullyMatch(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-//TODO this should be error handling tests
-// func TestIntegration_RequestMatch(t *testing.T) {
-// 	tests := []struct {
-// 		name string
-// 		req  *matchmaking.RequestMatchRequest
-// 		resp []*matchmaking.RequestMatchResponse
-// 		code codes.Code
-// 	}{
-// 		{
-// 			name: "can successfully match",
-// 			req:  &matchmaking.RequestMatchRequest{},
-// 			resp: []*matchmaking.RequestMatchResponse{
-// 				{ // AwaitingMatch response
-// 					Update: &matchmaking.RequestMatchResponse_AwaitingMatch{
-// 						AwaitingMatch: &matchmaking.AwaitingMatch{},
-// 					},
-// 				},
-// 				{ // MatchFound response
-// 					Update: &matchmaking.RequestMatchResponse_MatchFound{
-// 						MatchFound: &matchmaking.MatchFound{},
-// 					},
-// 				},
-// 			},
-// 		},
-// 	}
+func TestIntegration_RequestMatch_ErrorHandling(t *testing.T) {
+	tests := []struct {
+		name string
+		req  *matchmaking.RequestMatchRequest
+		code codes.Code
+	}{
+		{
+			name: "invalid port",
+			req:  &matchmaking.RequestMatchRequest{Port: -1},
+			code: codes.InvalidArgument,
+		},
+		{
+			name: "timeout scenario",
+			req:  &matchmaking.RequestMatchRequest{},
+			code: codes.DeadlineExceeded,
+		},
+		{
+			name: "expired context",
+			req:  &matchmaking.RequestMatchRequest{},
+			code: codes.Canceled,
+		},
+	}
 
-// 	for _, tt := range tests {
-// 		t.Run(tt.name, func(t *testing.T) {
-// 			cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-// 			require.NoError(t, err)
-// 			defer func() {
-// 				_ = cc.Close()
-// 			}()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
+			require.NoError(t, err)
+			defer func() {
+				_ = cc.Close()
+			}()
 
-// 			cli := matchmaking.NewMatchmakingServiceClient(cc)
+			cli := matchmaking.NewMatchmakingServiceClient(cc)
 
-// 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-// 			defer cancel()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*10)
+			defer cancel()
 
-// 			resp, err := cli.RequestMatch(ctx, tt.req)
+			_, err = cli.RequestMatch(ctx, tt.req)
 
-// 			if tt.code != codes.OK {
-// 				assert.Nil(t, resp)
-// 				assert.Error(t, err)
-// 				s, _ := status.FromError(err)
-// 				assert.Equal(t, tt.code, s.Code())
-// 			} else {
-// 				assert.NoError(t, err)
+			if tt.code != codes.OK {
+				assert.Error(t, err)
+				s, _ := status.FromError(err)
+				assert.Equal(t, tt.code, s.Code())
+			}
+		})
+	}
+}
 
-// 				for _, expectedMsg := range tt.resp {
-// 					msg, err := resp.Recv()
-// 					if err != nil && err == io.EOF {
-// 						break
-// 					}
-// 					assert.NoError(t, err)
+func TestIntegration_RequestMatch_InputValidation(t *testing.T) {
+	// Test duplicate player registration
+	t.Run("duplicate player ID", func(t *testing.T) {
+		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		defer func() {
+			_ = cc.Close()
+		}()
 
-// 					test.ProtoEq(t, expectedMsg, msg)
-// 				}
-// 			}
-// 		})
-// 	}
-// }
+		cli := matchmaking.NewMatchmakingServiceClient(cc)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		// First registration
+		_, err = cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{Port: 1234})
+		assert.NoError(t, err)
+
+		// Second registration with same port
+		_, err = cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{Port: 1234})
+		assert.Error(t, err)
+		s, _ := status.FromError(err)
+		assert.Equal(t, codes.InvalidArgument, s.Code())
+	})
+
+	// Test malformed request payload
+	t.Run("malformed request", func(t *testing.T) {
+		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		defer func() {
+			_ = cc.Close()
+		}()
+
+		cli := matchmaking.NewMatchmakingServiceClient(cc)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err = cli.RequestMatch(ctx, nil)
+		assert.Error(t, err)
+		s, _ := status.FromError(err)
+		assert.Equal(t, codes.InvalidArgument, s.Code())
+	})
+}
+
+func TestIntegration_RequestMatch_Concurrency(t *testing.T) {
+	// Test concurrent match requests
+	const numRequests = 10
+	var wg sync.WaitGroup
+	var matches int
+
+	t.Run("concurrent requests", func(t *testing.T) {
+		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		defer func() {
+			_ = cc.Close()
+		}()
+
+		cli := matchmaking.NewMatchmakingServiceClient(cc)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		wg.Add(numRequests)
+		for i := 0; i < numRequests; i++ {
+			go func() {
+				defer wg.Done()
+				_, err := cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{Port: int32(i)})
+				assert.NoError(t, err)
+			}()
+		}
+
+		wg.Wait()
+		assert.Equal(t, numRequests, matches)
+	})
+}
+
+func TestIntegration_RequestMatch_ChannelClosure(t *testing.T) {
+	t.Run("context cancellation", func(t *testing.T) {
+		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		defer func() {
+			_ = cc.Close()
+		}()
+
+		cli := matchmaking.NewMatchmakingServiceClient(cc)
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*10)
+		defer cancel()
+
+		// Cancel context during request
+		cancel()
+		_, err = cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{})
+		assert.Error(t, err)
+		s, _ := status.FromError(err)
+		assert.Equal(t, codes.Canceled, s.Code())
+	})
+}

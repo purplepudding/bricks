@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matchmaking-valkey
+  namespace: bricks
+  labels:
+    app: matchmaking-valkey
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: matchmaking-valkey
+  template:
+    metadata:
+      name: matchmaking-valkey
+      labels:
+        app: matchmaking-valkey
+    spec:
+      containers:
+        - name: matchmaking-valkey
+          image: valkey/valkey-bundle:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+              protocol: TCP
+      restartPolicy: Always

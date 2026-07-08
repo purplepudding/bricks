@@ -7,6 +7,7 @@ import (
 
 	"github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/settings"
 	mocksettings "github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/settings/mock"
+	"github.com/purplepudding/bricks/lib/clients/settingscli"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -68,12 +69,15 @@ func TestProvider_Read(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			mockCli := mocksettings.NewMockServiceSettingsServiceClient(ctrl)
+			settingsCli := &settingscli.Client{
+				ServiceSettingsClient: mockCli,
+			}
 
 			if tt.setup != nil {
 				tt.setup(mockCli)
 			}
 
-			p := &Provider{service: service, cli: mockCli}
+			p := &Provider{service: service, cli: settingsCli}
 
 			res, err := p.Read()
 			if tt.err == nil {

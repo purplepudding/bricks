@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/realip"
 	matchmakingv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
 	"go.opentelemetry.io/otel/attribute"
@@ -17,7 +16,7 @@ import (
 
 // Matchmaker interface for matchmaking logic
 type Matchmaker interface {
-	RequestMatch(ctx context.Context, playerID, playerAddr string) (<-chan []core.Player, error)
+	RequestMatch(ctx context.Context, playerID string) (<-chan []core.Player, error)
 }
 
 // MatchmakingService holds matchmaking service logic
@@ -49,30 +48,15 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 		)
 	}
 
-	//TODO Extract player ID from the request
+	//TODO Extract player ID from the JWT with request
 	playerID := fmt.Sprintf("player-%s", time.Now())
-	playerIP, found := realip.FromContext(ctx)
-	if !found {
-		return s.reportError(span, fmt.Errorf("player IP not found, %q", playerIP))
-	}
 
 	span.SetAttributes(
 		attribute.String("player.id", playerID),
-		attribute.String("player.ip", playerIP.StringExpanded()),
-	)
-
-	if req.Port == 0 {
-		req.Port = 7777
-	}
-	playerAddr := fmt.Sprintf("%s:%d", playerIP, req.Port)
-
-	span.SetAttributes(
-		attribute.Int("player.port", int(req.Port)),
-		attribute.String("player.addr", playerAddr),
 	)
 
 	// Call the matchmaker interface
-	resChan, err := s.matchmaker.RequestMatch(ctx, playerID, playerAddr)
+	resChan, err := s.matchmaker.RequestMatch(ctx, playerID)
 	if err != nil {
 		return s.reportError(span, err)
 	}
@@ -95,10 +79,11 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 		var players []*matchmakingv1.Player
 		for _, p := range result {
 			players = append(players, &matchmakingv1.Player{
-				Id:   p.ID,
-				Addr: p.Addr,
+				Id: p.ID,
 			})
 		}
+
+		//TODO we have a match at this point but we should also wait for a server.
 
 		return svr.Send(&matchmakingv1.RequestMatchResponse{
 			Update: &matchmakingv1.RequestMatchResponse_MatchFound{

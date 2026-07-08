@@ -2,38 +2,69 @@ package core
 
 import (
 	"context"
+	"log/slog"
 )
 
-type Player struct {
-	ID   string
-	Addr string
+// PlayerStore interface defines the operations for a player store
+type PlayerStore interface {
+	Store(ctx context.Context, player Player) error
+	NextCandidate(ctx context.Context) (Player, error)
+	MatchWithParameters(ctx context.Context, player Player, parameters QueryParameters) (Match, error)
 }
 
-// MatchmakingClient defines an interface for matchmaking service operations
-// that can query and respond to matchmaking requests based on a specific game ID.
-type MatchmakingClient interface {
-	RequestMatch(ctx context.Context, player Player, gameID string) (<-chan []Player, error)
-}
-
-// Matchmaker implements the matchmaking logic using an internal MemoryMatchClient
-// to handle player pair matching.
+// Matchmaker implements the matchmaking logic using queue workers
 type Matchmaker struct {
-	matchmakingClient MatchmakingClient // Thread-safe client for matchmaking
+	store PlayerStore
 }
 
-// NewMatchmaker creates a new instance of Matchmaker with a newly initialized MemoryMatchClient.
-func NewMatchmaker(matchmakingClient MatchmakingClient) *Matchmaker {
+// NewMatchmaker creates a new instance of Matchmaker.
+func NewMatchmaker(store PlayerStore) *Matchmaker {
 	return &Matchmaker{
-		matchmakingClient: matchmakingClient,
+		store: store,
 	}
 }
 
-// RequestMatch delegates to the MemoryMatchClient to handle the actual request.
-// Returns appropriate response based on whether a player was found to match with.
-func (m *Matchmaker) RequestMatch(ctx context.Context, playerID, playerAddr string) (<-chan []Player, error) {
+// RequestMatch makes the player available for maching, and then awaits for a match
+func (m *Matchmaker) RequestMatch(ctx context.Context, playerID string) (<-chan []Player, error) {
+	err := m.store.Store(ctx, Player{
+		ID: playerID,
+	})
 
-	return m.matchmakingClient.RequestMatch(ctx, Player{
-		ID:   playerID,
-		Addr: playerAddr,
-	}, "gameID")
+	//TODO subscribe to a feedback channel or match queue
+
+	return nil, err
+}
+
+type Match struct {
+	Parties [][]Player
+	Server  string //TODO prolly needs a server struct here
+	//TODO do we want params back?
+}
+
+func (m *Matchmaker) MakeMatch(ctx context.Context) (*Match, error) {
+	player, err := m.store.NextCandidate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("Player found", "player", player)
+
+	parameters, err := m.calculateQueryParameters(ctx, player)
+	if err != nil {
+		return nil, err
+	}
+
+	match, err := m.store.MatchWithParameters(ctx, player, parameters)
+	if err != nil {
+		return nil, err
+	}
+
+	return &match, nil
+}
+
+type QueryParameters struct {
+	PlayerCount int64
+}
+
+func (m *Matchmaker) calculateQueryParameters(ctx context.Context, player Player) (QueryParameters, error) {
+	return QueryParameters{}, nil
 }

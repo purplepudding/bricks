@@ -1,3 +1,6 @@
 name: matchmaking
 servingAddr: ":8080"
 observabilityEnabled: true
+
+valkey:
+  addr: matchmaking-valkey:6379
