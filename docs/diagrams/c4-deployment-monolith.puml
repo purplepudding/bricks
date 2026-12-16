@@ -1,0 +1,27 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+System_Ext(player, "Player", "Game client that connects to the backend")
+
+System_Boundary(bricks, "Kubernetes namespace: bricks") {
+    Container_Boundary(monolith, "Monolith (all-in-one)") {
+        Container(monolithApp, "monolith binary", "Go 1.21+ single artifact bundling auth, item, matchmaking, persistence, settings and gateway services plus an embedded NATS server (JetStream, localhost:4222)")
+        ContainerDb(valkey, "Valkey sidecar", "Data store for persistence and settings (localhost:6379)")
+    }
+
+    Container(gateway, "Gateway", "HTTP API router (:8080)")
+    Container(auth, "Auth", ":8081")
+    Container(item, "Item", ":8084")
+    Container(matchmaking, "Matchmaking", ":8085")
+    Container(persistence, "Persistence", ":8082")
+    Container(settings, "Settings", ":8083")
+}
+
+System_Ext(alloy, "Grafana Alloy receiver", "OTLP/gRPC metrics & traces (dev only)")
+
+Rel(player, gateway, "HTTPS / gRPC", "Game client requests")
+Rel(gateway, monolithApp, "forwards to internal gRPC services")
+Rel(monolithApp, valkey, "R/W persistence & settings data")
+Rel(monolithApp, alloy, "OTLP metrics/traces", "gRPC (dev only)")
+
+@enduml

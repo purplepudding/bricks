@@ -1,0 +1,35 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+System_Ext(player, "Player", "Game client that connects to the backend")
+
+System_Boundary(bricks, "Kubernetes namespace: bricks") {
+    Container_Boundary(network, "Network layer (gRPC internal)") {
+        Container(gateway, "Gateway", "HTTP API router (:8080); Ingress in dev (nginx, TLS via cert-manager)")
+        Container(auth, "Auth", ":8080")
+        Container(item, "Item", ":8080")
+        Container(matchmaking, "Matchmaking", ":8080")
+    }
+
+    Container_Boundary(data, "Data layer") {
+        ContainerDb(persistenceValkey, "Persistence Valkey", "Data store for persistence (6379)")
+        ContainerDb(settingsValkey, "Settings Valkey", "Data store for settings (6379)")
+        ContainerDb(matchmakingValkey, "Matchmaking Valkey", "Data store for matchmaking (6379)")
+    }
+
+    Container(persistence, "Persistence", ":8080")
+    Container(settings, "Settings", ":8080")
+    Container(matchmaking, "Matchmaking", ":8080")
+}
+
+System_Ext(alloy, "Grafana Alloy receiver", "OTLP/gRPC metrics & traces (dev only)")
+
+Rel(player, gateway, "HTTPS / gRPC", "Game client requests")
+Rel(gateway, auth, "forwards to internal gRPC services")
+Rel(gateway, item, "forwards to internal gRPC services")
+Rel(gateway, matchmaking, "forwards to internal gRPC services")
+Rel(persistence, persistenceValkey, "R/W persistence data")
+Rel(settings, settingsValkey, "R/W settings data")
+Rel(matchmaking, matchmakingValkey, "R/W matchmaking data")
+
+@enduml

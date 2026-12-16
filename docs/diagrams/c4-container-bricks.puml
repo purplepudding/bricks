@@ -4,7 +4,7 @@
 System_Ext(gameClient, "Game Client", "The client with which a player plays a game")
 System_Ext(gameServer, "Dedicated Game Server", "An optional dedicated Game Server")
 
-System_Boundary(c1, "Foundation") {
+System_Boundary(c1, "Bricks") {
     Container(auth, "Auth*", "Auth* service")
     ContainerDb(authDB, "Auth* DB", "Valkey", "Holds user credentials and records")
 

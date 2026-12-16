@@ -4,11 +4,11 @@
 Person(player, "Player", "A player plays a game through a Game Client")
 System_Ext(gameClient, "Game Client", "The client with which a player plays a game")
 System_Ext(gameServer, "Dedicated Game Server", "An optional dedicated Game Server")
-Container(foundation, "Foundation", "An Open-Source backend engine for Games")
+Container(bricks, "Bricks", "An Open-Source backend engine for Games")
 
 Rel(player, gameClient, "Play")
-Rel(gameClient, foundation, "Backend", "gRPC")
+Rel(gameClient, bricks, "Backend", "gRPC")
 Rel(gameClient, gameServer, "Play", "TCP/UDP")
-Rel(gameServer, foundation, "Backend", "gRPC")
+Rel(gameServer, bricks, "Backend", "gRPC")
 
 @enduml
