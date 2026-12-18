@@ -24,10 +24,7 @@ type Service struct {
 func (service *Service) Wire(cfg *config.Config) error {
 	service.cfg = cfg
 
-	valkeyCli, err := valkeycli.New(cfg.Valkey)
-	if err != nil {
-		return err
-	}
+	valkeyCli := valkeycli.New(cfg.Valkey)
 
 	settingsStore := persistence.NewValkeySettingsStore(valkeyCli)
 

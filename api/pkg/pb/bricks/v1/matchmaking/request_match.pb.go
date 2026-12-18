@@ -184,6 +184,102 @@ func (*AwaitingMatch) Descriptor() ([]byte, []int) {
 	return file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP(), []int{2}
 }
 
+type Server struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"` // Extensible server object; more fields can be added later
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Server) Reset() {
+	*x = Server{}
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Server) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Server) ProtoMessage() {}
+
+func (x *Server) ProtoReflect() protoreflect.Message {
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Server.ProtoReflect.Descriptor instead.
+func (*Server) Descriptor() ([]byte, []int) {
+	return file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *Server) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type Match struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	MatchId       string                 `protobuf:"bytes,1,opt,name=match_id,json=matchId,proto3" json:"match_id,omitempty"`
+	Server        *Server                `protobuf:"bytes,2,opt,name=server,proto3" json:"server,omitempty"` // Optional server the match is placed on
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Match) Reset() {
+	*x = Match{}
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Match) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Match) ProtoMessage() {}
+
+func (x *Match) ProtoReflect() protoreflect.Message {
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Match.ProtoReflect.Descriptor instead.
+func (*Match) Descriptor() ([]byte, []int) {
+	return file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *Match) GetMatchId() string {
+	if x != nil {
+		return x.MatchId
+	}
+	return ""
+}
+
+func (x *Match) GetServer() *Server {
+	if x != nil {
+		return x.Server
+	}
+	return nil
+}
+
 type MatchFound struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	MatchId       string                 `protobuf:"bytes,1,opt,name=match_id,json=matchId,proto3" json:"match_id,omitempty"`
@@ -194,7 +290,7 @@ type MatchFound struct {
 
 func (x *MatchFound) Reset() {
 	*x = MatchFound{}
-	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[3]
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -206,7 +302,7 @@ func (x *MatchFound) String() string {
 func (*MatchFound) ProtoMessage() {}
 
 func (x *MatchFound) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[3]
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -219,7 +315,7 @@ func (x *MatchFound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MatchFound.ProtoReflect.Descriptor instead.
 func (*MatchFound) Descriptor() ([]byte, []int) {
-	return file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP(), []int{3}
+	return file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *MatchFound) GetMatchId() string {
@@ -246,7 +342,7 @@ type Player struct {
 
 func (x *Player) Reset() {
 	*x = Player{}
-	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[4]
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -258,7 +354,7 @@ func (x *Player) String() string {
 func (*Player) ProtoMessage() {}
 
 func (x *Player) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[4]
+	mi := &file_bricks_v1_matchmaking_request_match_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -271,7 +367,7 @@ func (x *Player) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Player.ProtoReflect.Descriptor instead.
 func (*Player) Descriptor() ([]byte, []int) {
-	return file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP(), []int{4}
+	return file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Player) GetId() string {
@@ -300,7 +396,12 @@ const file_bricks_v1_matchmaking_request_match_proto_rawDesc = "" +
 	"\vmatch_found\x18\x02 \x01(\v2!.bricks.v1.matchmaking.MatchFoundH\x00R\n" +
 	"matchFoundB\b\n" +
 	"\x06update\"\x0f\n" +
-	"\rAwaitingMatch\"`\n" +
+	"\rAwaitingMatch\"\x1c\n" +
+	"\x06Server\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"Y\n" +
+	"\x05Match\x12\x19\n" +
+	"\bmatch_id\x18\x01 \x01(\tR\amatchId\x125\n" +
+	"\x06server\x18\x02 \x01(\v2\x1d.bricks.v1.matchmaking.ServerR\x06server\"`\n" +
 	"\n" +
 	"MatchFound\x12\x19\n" +
 	"\bmatch_id\x18\x01 \x01(\tR\amatchId\x127\n" +
@@ -324,25 +425,28 @@ func file_bricks_v1_matchmaking_request_match_proto_rawDescGZIP() []byte {
 	return file_bricks_v1_matchmaking_request_match_proto_rawDescData
 }
 
-var file_bricks_v1_matchmaking_request_match_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_bricks_v1_matchmaking_request_match_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_bricks_v1_matchmaking_request_match_proto_goTypes = []any{
 	(*RequestMatchRequest)(nil),  // 0: bricks.v1.matchmaking.RequestMatchRequest
 	(*RequestMatchResponse)(nil), // 1: bricks.v1.matchmaking.RequestMatchResponse
 	(*AwaitingMatch)(nil),        // 2: bricks.v1.matchmaking.AwaitingMatch
-	(*MatchFound)(nil),           // 3: bricks.v1.matchmaking.MatchFound
-	(*Player)(nil),               // 4: bricks.v1.matchmaking.Player
+	(*Server)(nil),               // 3: bricks.v1.matchmaking.Server
+	(*Match)(nil),                // 4: bricks.v1.matchmaking.Match
+	(*MatchFound)(nil),           // 5: bricks.v1.matchmaking.MatchFound
+	(*Player)(nil),               // 6: bricks.v1.matchmaking.Player
 }
 var file_bricks_v1_matchmaking_request_match_proto_depIdxs = []int32{
 	2, // 0: bricks.v1.matchmaking.RequestMatchResponse.awaiting_match:type_name -> bricks.v1.matchmaking.AwaitingMatch
-	3, // 1: bricks.v1.matchmaking.RequestMatchResponse.match_found:type_name -> bricks.v1.matchmaking.MatchFound
-	4, // 2: bricks.v1.matchmaking.MatchFound.players:type_name -> bricks.v1.matchmaking.Player
-	0, // 3: bricks.v1.matchmaking.MatchmakingService.RequestMatch:input_type -> bricks.v1.matchmaking.RequestMatchRequest
-	1, // 4: bricks.v1.matchmaking.MatchmakingService.RequestMatch:output_type -> bricks.v1.matchmaking.RequestMatchResponse
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	5, // 1: bricks.v1.matchmaking.RequestMatchResponse.match_found:type_name -> bricks.v1.matchmaking.MatchFound
+	3, // 2: bricks.v1.matchmaking.Match.server:type_name -> bricks.v1.matchmaking.Server
+	6, // 3: bricks.v1.matchmaking.MatchFound.players:type_name -> bricks.v1.matchmaking.Player
+	0, // 4: bricks.v1.matchmaking.MatchmakingService.RequestMatch:input_type -> bricks.v1.matchmaking.RequestMatchRequest
+	1, // 5: bricks.v1.matchmaking.MatchmakingService.RequestMatch:output_type -> bricks.v1.matchmaking.RequestMatchResponse
+	5, // [5:6] is the sub-list for method output_type
+	4, // [4:5] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_bricks_v1_matchmaking_request_match_proto_init() }
@@ -360,7 +464,7 @@ func file_bricks_v1_matchmaking_request_match_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bricks_v1_matchmaking_request_match_proto_rawDesc), len(file_bricks_v1_matchmaking_request_match_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

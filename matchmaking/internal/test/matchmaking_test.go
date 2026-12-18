@@ -2,11 +2,14 @@ package test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/matchmaking"
 	"github.com/purplepudding/bricks/lib/test"
 	"github.com/stretchr/testify/assert"
@@ -14,197 +17,165 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
-func TestIntegration_RequestMatch_CanSuccessfullyMatch(t *testing.T) {
-	req := &matchmaking.RequestMatchRequest{}
+const jwtSecret = "secret"
 
+// playerContext returns a context carrying a JWT with a player id claim,
+// as the service extracts player identity from Authorization metadata.
+func playerContext(playerID string) context.Context {
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"player_id": playerID,
+	})
+	signed, err := token.SignedString([]byte(jwtSecret))
+	if err != nil {
+		panic(err)
+	}
+	return metadata.NewOutgoingContext(context.Background(), metadata.MD{
+		"authorization": []string{"Bearer " + signed},
+	})
+}
+
+func newMatchmakingClient(t *testing.T) matchmaking.MatchmakingServiceClient {
 	cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer func() {
+	t.Cleanup(func() {
 		_ = cc.Close()
-	}()
+	})
+	return matchmaking.NewMatchmakingServiceClient(cc)
+}
 
-	cli := matchmaking.NewMatchmakingServiceClient(cc)
+// TestIntegration_RequestMatch_EnrollAwaitAndReceive verifies the enrollment flow:
+// the player is enqueued onto the queue, receives AwaitingMatch, then its match
+// result is delivered over the per-player subscription and the stream closes.
+func TestIntegration_RequestMatch_EnrollAwaitAndReceive(t *testing.T) {
+	cli := newMatchmakingClient(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(playerContext("player-1"), 5*time.Second)
 	defer cancel()
 
-	// Create first player to match
-	go func() {
-		_, err := cli.RequestMatch(ctx, req)
-		assert.NoError(t, err)
-	}()
+	stream, err := cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{})
+	require.NoError(t, err)
 
-	// Create second player to match
-	resp, err := cli.RequestMatch(ctx, req)
-	assert.NoError(t, err)
-
-	msg, err := resp.Recv()
-	assert.NoError(t, err)
-
-	test.ProtoEq(t, &matchmaking.RequestMatchResponse{ // AwaitingMatch response
+	msg, err := stream.Recv()
+	require.NoError(t, err)
+	test.ProtoEq(t, &matchmaking.RequestMatchResponse{
 		Update: &matchmaking.RequestMatchResponse_AwaitingMatch{
 			AwaitingMatch: &matchmaking.AwaitingMatch{},
 		},
 	}, msg)
 
-	msg, err = resp.Recv()
-	assert.NoError(t, err)
-
-	test.ProtoEq(t, &matchmaking.RequestMatchResponse{ // MatchFound response
+	msg, err = stream.Recv()
+	require.NoError(t, err)
+	test.ProtoEq(t, &matchmaking.RequestMatchResponse{
 		Update: &matchmaking.RequestMatchResponse_MatchFound{
 			MatchFound: &matchmaking.MatchFound{},
 		},
 	}, msg)
 
-	msg, err = resp.Recv()
+	_, err = stream.Recv()
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-func TestIntegration_RequestMatch_ErrorHandling(t *testing.T) {
+// TestIntegration_RequestMatch_PlayerIDValidation verifies that requests without
+// a valid player identity in JWT metadata are rejected with InvalidArgument.
+func TestIntegration_RequestMatch_PlayerIDValidation(t *testing.T) {
+	// Token signed with the wrong secret.
+	badToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"player_id": "player-1",
+	}).SignedString([]byte("wrong-secret"))
+	require.NoError(t, err)
+
 	tests := []struct {
 		name string
-		req  *matchmaking.RequestMatchRequest
-		code codes.Code
+		ctx  context.Context
 	}{
 		{
-			name: "invalid port",
-			req:  &matchmaking.RequestMatchRequest{Port: -1},
-			code: codes.InvalidArgument,
+			name: "missing authorization header",
+			ctx:  context.Background(),
 		},
 		{
-			name: "timeout scenario",
-			req:  &matchmaking.RequestMatchRequest{},
-			code: codes.DeadlineExceeded,
+			name: "malformed bearer token",
+			ctx: metadata.NewOutgoingContext(context.Background(), metadata.MD{
+				"authorization": []string{"not-a-jwt"},
+			}),
 		},
 		{
-			name: "expired context",
-			req:  &matchmaking.RequestMatchRequest{},
-			code: codes.Canceled,
+			name: "token without player id claim",
+			ctx: func() context.Context {
+				tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+					"exp": time.Now().Add(time.Hour).Unix(),
+				}).SignedString([]byte(jwtSecret))
+				require.NoError(t, err)
+				return metadata.NewOutgoingContext(context.Background(), metadata.MD{
+					"authorization": []string{"Bearer " + tok},
+				})
+			}(),
+		},
+		{
+			name: "token signed with wrong secret",
+			ctx: metadata.NewOutgoingContext(context.Background(), metadata.MD{
+				"authorization": []string{"Bearer " + badToken},
+			}),
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-			require.NoError(t, err)
-			defer func() {
-				_ = cc.Close()
-			}()
+			cli := newMatchmakingClient(t)
 
-			cli := matchmaking.NewMatchmakingServiceClient(cc)
-
-			ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*10)
+			ctx, cancel := context.WithTimeout(tt.ctx, 5*time.Second)
 			defer cancel()
 
-			_, err = cli.RequestMatch(ctx, tt.req)
+			stream, err := cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{})
+			require.NoError(t, err)
 
-			if tt.code != codes.OK {
-				assert.Error(t, err)
-				s, _ := status.FromError(err)
-				assert.Equal(t, tt.code, s.Code())
-			}
+			_, err = stream.Recv()
+			require.Error(t, err)
+			s, _ := status.FromError(err)
+			assert.Equal(t, codes.InvalidArgument, s.Code())
 		})
 	}
 }
 
-func TestIntegration_RequestMatch_InputValidation(t *testing.T) {
-	// Test duplicate player registration
-	t.Run("duplicate player ID", func(t *testing.T) {
-		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-		require.NoError(t, err)
-		defer func() {
-			_ = cc.Close()
-		}()
+// TestIntegration_RequestMatch_ConcurrentEnrollment verifies multiple players
+// can enroll concurrently without interfering with each other.
+func TestIntegration_RequestMatch_ConcurrentEnrollment(t *testing.T) {
+	const numPlayers = 10
 
-		cli := matchmaking.NewMatchmakingServiceClient(cc)
+	cli := newMatchmakingClient(t)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		// First registration
-		_, err = cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{Port: 1234})
-		assert.NoError(t, err)
-
-		// Second registration with same port
-		_, err = cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{Port: 1234})
-		assert.Error(t, err)
-		s, _ := status.FromError(err)
-		assert.Equal(t, codes.InvalidArgument, s.Code())
-	})
-
-	// Test malformed request payload
-	t.Run("malformed request", func(t *testing.T) {
-		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-		require.NoError(t, err)
-		defer func() {
-			_ = cc.Close()
-		}()
-
-		cli := matchmaking.NewMatchmakingServiceClient(cc)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		_, err = cli.RequestMatch(ctx, nil)
-		assert.Error(t, err)
-		s, _ := status.FromError(err)
-		assert.Equal(t, codes.InvalidArgument, s.Code())
-	})
-}
-
-func TestIntegration_RequestMatch_Concurrency(t *testing.T) {
-	// Test concurrent match requests
-	const numRequests = 10
 	var wg sync.WaitGroup
-	var matches int
+	errCh := make(chan error, numPlayers)
 
-	t.Run("concurrent requests", func(t *testing.T) {
-		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-		require.NoError(t, err)
-		defer func() {
-			_ = cc.Close()
-		}()
+	for i := 0; i < numPlayers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(playerContext(fmt.Sprintf("player-%d", i)), 5*time.Second)
+			defer cancel()
+			stream, err := cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			// Drain the stream: AwaitingMatch, MatchFound, then EOF.
+			for {
+				if _, err := stream.Recv(); err != nil {
+					if !errors.Is(err, io.EOF) {
+						errCh <- err
+					}
+					return
+				}
+			}
+		}(i)
+	}
 
-		cli := matchmaking.NewMatchmakingServiceClient(cc)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		wg.Add(numRequests)
-		for i := 0; i < numRequests; i++ {
-			go func() {
-				defer wg.Done()
-				_, err := cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{Port: int32(i)})
-				assert.NoError(t, err)
-			}()
-		}
-
-		wg.Wait()
-		assert.Equal(t, numRequests, matches)
-	})
-}
-
-func TestIntegration_RequestMatch_ChannelClosure(t *testing.T) {
-	t.Run("context cancellation", func(t *testing.T) {
-		cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-		require.NoError(t, err)
-		defer func() {
-			_ = cc.Close()
-		}()
-
-		cli := matchmaking.NewMatchmakingServiceClient(cc)
-
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*10)
-		defer cancel()
-
-		// Cancel context during request
-		cancel()
-		_, err = cli.RequestMatch(ctx, &matchmaking.RequestMatchRequest{})
-		assert.Error(t, err)
-		s, _ := status.FromError(err)
-		assert.Equal(t, codes.Canceled, s.Code())
-	})
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("concurrent enrollment failed: %v", err)
+	}
 }

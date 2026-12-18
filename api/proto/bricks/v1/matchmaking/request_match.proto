@@ -18,6 +18,15 @@ message RequestMatchResponse {
 
 message AwaitingMatch {}
 
+message Server {
+  string name = 1; // Extensible server object; more fields can be added later
+}
+
+message Match {
+  string match_id = 1;
+  Server server = 2; // Optional server the match is placed on
+}
+
 message MatchFound {
   string match_id = 1;
   repeated Player players = 2;

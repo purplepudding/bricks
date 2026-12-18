@@ -3,11 +3,13 @@ package core
 import (
 	"context"
 	"log/slog"
+	"time"
 )
 
-// PlayerStore interface defines the operations for a player store
+// PlayerStore interface defines the operations for a player store. Players are
+// not persisted on enrollment — the matchmaking queue holds their record — so
+// this store only serves match composition.
 type PlayerStore interface {
-	Store(ctx context.Context, player Player) error
 	NextCandidate(ctx context.Context) (Player, error)
 	MatchWithParameters(ctx context.Context, player Player, parameters QueryParameters) (Match, error)
 }
@@ -15,29 +17,46 @@ type PlayerStore interface {
 // Matchmaker implements the matchmaking logic using queue workers
 type Matchmaker struct {
 	store PlayerStore
+	bus   MatchmakingBus
 }
 
 // NewMatchmaker creates a new instance of Matchmaker.
-func NewMatchmaker(store PlayerStore) *Matchmaker {
+func NewMatchmaker(store PlayerStore, bus MatchmakingBus) *Matchmaker {
 	return &Matchmaker{
 		store: store,
+		bus:   bus,
 	}
 }
 
-// RequestMatch makes the player available for maching, and then awaits for a match
+// RequestMatch makes the player available for matchmaking by enqueueing them onto
+// the matchmaking queue. The queue record (identity, state waiting, enqueue time)
+// is the player's persisted state; no separate store write is needed.
 func (m *Matchmaker) RequestMatch(ctx context.Context, playerID string) (<-chan []Player, error) {
-	err := m.store.Store(ctx, Player{
-		ID: playerID,
-	})
+	player := Player{
+		ID:        playerID,
+		State:     PlayerWaiting,
+		CreatedAt: time.Now(),
+	}
 
-	//TODO subscribe to a feedback channel or match queue
+	err := m.bus.EnqueuePlayer(ctx, player)
+	if err != nil {
+		return nil, err
+	}
 
-	return nil, err
+	return nil, nil
+}
+
+// Server identifies a game server a match is placed on. It is intentionally a
+// struct so additional fields (address, region, capacity, ...) can be added
+// later without breaking callers.
+type Server struct {
+	Name string
 }
 
 type Match struct {
+	MatchId string // Unique identifier for this match
 	Parties [][]Player
-	Server  string //TODO prolly needs a server struct here
+	Server  Server // Server the match is placed on; zero value when unassigned
 	//TODO do we want params back?
 }
 

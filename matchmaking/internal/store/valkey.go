@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/purplepudding/bricks/lib/clients/valkeycli"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
@@ -24,45 +25,6 @@ func NewValkeyStore(cli *valkeycli.Client) *ValkeyStore {
 	}
 }
 
-// Store implements [core.PlayerStore].
-func (v *ValkeyStore) Store(ctx context.Context, player core.Player) error {
-	// Set player fields including search tags for FT.SEARCH
-	result := v.cli.Do(ctx, v.cli.B().
-		Hset().
-		Key(fmt.Sprintf("player:%s", player.ID)).
-		FieldValue().
-		FieldValue("state", string(core.PlayerWaiting)). //TODO use an enum-like for this
-		FieldValue("address", player.Address).
-		FieldValue("created_at", strconv.FormatInt(player.CreatedAt.Unix(), 10)).
-		Build(),
-	)
-	if result.Error() != nil {
-		return fmt.Errorf("failed to store player: %w", result.Error())
-	}
-
-	// create FT index if it doesn't already exist
-	// TODO does this need to be done on every call or can we set it up as a "migration"?
-	indexResult := v.cli.Do(ctx, v.cli.B().
-		FtCreate().
-		Index("player_index").
-		OnHash().
-		Prefix(1).Prefix("player:"). // Index hash fields with pattern
-		Schema().
-		FieldName("state").Text().
-		FieldName("region").Text().
-		FieldName("created_at").Numeric().
-		//TODO add vector fields
-		Build(),
-	)
-
-	// Index creation might fail if already exists, which is OK
-	err := indexResult.Error()
-	if err != nil && !strings.Contains(err.Error(), "index already exists") {
-		return err
-	}
-	return nil
-}
-
 func (v *ValkeyStore) NextCandidate(ctx context.Context) (core.Player, error) {
 	// Get the oldest player still in waiting state
 	res := v.cli.Do(ctx, v.cli.B().
@@ -74,12 +36,15 @@ func (v *ValkeyStore) NextCandidate(ctx context.Context) (core.Player, error) {
 		Build(),
 	)
 
-	pm, err := res.AsStrMap()
+	_, docs, err := res.AsFtSearch()
 	if err != nil {
 		return core.Player{}, err
 	}
+	if len(docs) == 0 {
+		return core.Player{}, fmt.Errorf("no players waiting for a match")
+	}
 
-	return PlayerFromMap(pm), nil
+	return PlayerFromDoc(docs[0].Key, docs[0].Doc), nil
 }
 
 func (v *ValkeyStore) MatchWithParameters(ctx context.Context, player core.Player, parameters core.QueryParameters) (core.Match, error) {
@@ -103,20 +68,37 @@ func (v *ValkeyStore) MatchWithParameters(ctx context.Context, player core.Playe
 
 	players := make([]core.Player, len(mc))
 	for i, c := range mc {
-		players[i] = PlayerFromMap(c.Doc)
+		players[i] = PlayerFromDoc(c.Key, c.Doc)
 	}
 
 	// TODO update players states here (they're now matched, which should also trigger subscriptions to give data back)
 
 	return core.Match{
 		Parties: [][]core.Player{players}, //TODO work out how we make multiple "parties" for this.
-		Server:  "todo",
+		Server:  core.Server{Name: "todo"},
 	}, nil
 }
 
-func PlayerFromMap(m map[string]string) core.Player {
-	return core.Player{
-		ID: m["id"],
-		// State: pm["state"],
+// playerKeyPrefix is the Valkey hash key prefix for player records.
+const playerKeyPrefix = "player:"
+
+// PlayerFromDoc converts an FT.SEARCH result document into a core.Player.
+// The player ID is derived from the hash key ("player:{id}") and created_at
+// is parsed from the stored Unix timestamp so leaver timeouts are accurate.
+func PlayerFromDoc(key string, doc map[string]string) core.Player {
+	player := core.Player{
+		ID:      strings.TrimPrefix(key, playerKeyPrefix),
+		Address: doc["address"],
+		Region:  doc["region"],
 	}
+	if state, ok := doc["state"]; ok {
+		player.State = core.PlayerState(state)
+	} else {
+		player.State = core.PlayerWaiting
+	}
+	if ts, err := strconv.ParseInt(doc["created_at"], 10, 64); err == nil {
+		player.CreatedAt = time.Unix(ts, 0)
+	}
+	return player
 }
+
