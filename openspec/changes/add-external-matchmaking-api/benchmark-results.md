@@ -84,6 +84,73 @@ records the measured evidence and the qualitative implementer-burden scores.
 - Load-profile parameters (player count, arrival rate, concurrency, batch
   controls) are spike defaults, tunable via runner flags.
 
+## Profile 3 — just over the breakdown point (12,000 players @ 1,200 players/sec)
+
+Scaling exploration found the pre-fix seam plateaus at ~1k players/sec no
+matter the player count (a 7k-player attempt at 3.5k/sec matched 100% but
+stalled at ~1,050/sec effective with p99 2–3.7s and pool payloads growing to
+~173KB/player). Per the spike direction, horizontal scaling is out of scope;
+this profile benchmarks *just over* the knee instead, on the same (loaded)
+32-core host for both runs so the comparison is apples-to-apples.
+
+### Pre-fix (commit `025f8a1`)
+
+| Pattern | Matched | Matched/sec | Wall | p50 | p95 | p99 | Req/player | Bytes/player | Rejections | Pool lag (avg/max) |
+|---------|---------|-------------|------|-----|-----|-----|------------|--------------|------------|--------------------|
+| A1 | 12000/12000 | 341.2 | 35.2s | 9.56s | 19.7s | 20.9s | 1.48 | 140,198 | 0 | 1.00 / 2^64−1 (wrap) |
+| A2 | 12000/12000 | 463.9 | 25.9s | 1.55s | 11.8s | 13.1s | 1.00 | 297,949 | 0 | n/a |
+| B  | 12000/12000 | 543.4 | 22.1s | 545ms | 7.81s | 8.82s | 0.17 | 59,096 | 0 | n/a |
+| C  | 12000/12000 | 326.3 | 36.8s | 3.91s | 21.1s | 23.3s | 1.67 | 194,892 | 0 | n/a |
+
+Everything still matches (zero rejections), but effective throughput sits
+below the arrival rate: the backlog grows unboundedly and p99 reaches 8–23s.
+Bytes/player grows linearly with total decisions because the pool snapshots
+never evict published matches. A1's lag "max" is a uint64 wrap (a concurrent
+push moved the service ahead of the local snapshot), not real lag.
+
+### Post-fix
+
+| Pattern | Matched | Matched/sec | Wall | p50 | p95 | p99 | Req/player | Bytes/player | Rejections | Pool lag (avg/max) |
+|---------|---------|-------------|------|-----|-----|-----|------------|--------------|------------|--------------------|
+| A1 | 12000/12000 | 913.7 | 13.1s | 941µs | 1.29ms | 1.39ms | 2.00 | 105 | 0 | 1.00 / 2 |
+| A2 | 12000/12000 | 919.4 | 13.1s | 967µs | 1.28ms | 1.39ms | 1.00 | 105 | 0 | n/a |
+| B  | 12000/12000 | 932.8 | 12.9s | 4.35ms | 7.96ms | 8.16ms | 0.12 | 72 | 0 | n/a |
+| C  | 12000/12000 | 920.3 | 13.0s | 941µs | 1.23ms | 1.30ms | 2.00 | 105 | 0 | n/a |
+
+The service now keeps up with the 1,200/sec arrival: p99 ≈ 1.4ms means no
+queue buildup, and wall time ≈ the 10s arrival window plus ~3s of drain.
+(The ~920 matched/sec is matched/wall including the arrival window — it is
+not a service ceiling; the sub-millisecond p99 is the proof of keeping up.)
+Bytes/player drops from 140–300KB to ~105B: snapshots now carry only matches
+that can still be filled. B's p50 stays batch-window-dominated (4.4ms) as
+D4 predicted.
+
+### Fixes that produced the post-fix numbers
+
+1. `worker.go` — `mergeAndSeatLocked` evicts a published match from the
+   open-match index, so the pool propagated to external services stays
+   bounded by in-flight/partial matches instead of growing with every
+   decision ever applied.
+2. `poolmatchmaker.go` — the decision core no longer *adopts* full matches
+   seen in pool snapshots (a full match can never be filled again), keeping
+   the registry bounded by open work. Evicting full matches from the pending
+   sheet was tried first but broke the "track proposed seats between
+   confirmations" invariant (a stale snapshot re-adopted the evicted match
+   and stranded its pending seats), so adoption-skip is the bounded form.
+3. `deciders.go` — clamp the A1 version-lag metric at zero: concurrent
+   decisions can push a newer version than the snapshot a decision carries,
+   and the uint64 subtraction wrapped to 2^64−1.
+4. `harness.go` — the match-wait loop also exits when the run deadline
+   fires; previously a fired `runCtx` left the select permanently ready and
+   the loop spun forever (this is what hung the smoke test once players were
+   stranded).
+5. `cmd/external-benchmark` — new `-rate` flag (players/sec) that scales the
+   spike profile directly, overriding `-arrival`.
+
+Caveat: absolute numbers were taken while a local LLM engine consumed ~13 of
+32 cores; re-measure on an idle host before quoting ceilings. The
+pre-fix/post-fix comparison is same-host and therefore meaningful.
+
 ## Qualitative implementer-burden scores (task 4.3)
 
 Reference-implementation size (code lines, doc comments excluded, from
