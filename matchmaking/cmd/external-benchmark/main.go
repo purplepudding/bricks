@@ -1,0 +1,183 @@
+// Command external-benchmark runs the external-matchmaking wire-pattern
+// benchmark: for each candidate shape (A1, A2, B, C) it serves the reference
+// implementation in-process over bufconn, drives the real worker
+// (concurrent dispatcher + guardrail) with a fixed player count at a fixed
+// arrival rate, and prints the per-pattern metric set.
+//
+// The benchmark measures the transport pattern, not different matchmakers:
+// all four shapes share the same poolMatchmaker decision core.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"time"
+
+	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
+	"github.com/purplepudding/bricks/matchmaking/internal/benchmark"
+	"github.com/purplepudding/bricks/matchmaking/internal/external"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+)
+
+func main() {
+	var (
+		players      = flag.Int("players", 400, "total players submitted per pattern")
+		arrival      = flag.Duration("arrival", 2*time.Millisecond, "interval between player arrivals")
+		concurrency  = flag.Int("concurrency", 8, "in-flight decisions per pattern")
+		runTimeout   = flag.Duration("run-timeout", 60*time.Second, "cap for each pattern run")
+		batchSize    = flag.Int("batch-size", 8, "worker-side batch size for pattern B")
+		batchMaxWait = flag.Duration("batch-max-wait", 10*time.Millisecond, "worker-side batch deadline for pattern B")
+	)
+	flag.Parse()
+
+	cfg := benchmark.Config{
+		Players:     *players,
+		Arrival:     *arrival,
+		MatchSize:   2, // the existing configured match size (D7)
+		Concurrency: int32(*concurrency),
+		BatchSize:   *batchSize,
+		MaxWait:     *batchMaxWait,
+		RunTimeout:  *runTimeout,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	patterns := []struct {
+		name string
+		run  func(context.Context, benchmark.Config) (*benchmark.Result, error)
+	}{
+		{"A1", runA1},
+		{"A2", runA2},
+		{"B", runB},
+		{"C", runC},
+	}
+
+	fmt.Printf("load profile: %d players @ %s arrival, match_size 2, concurrency %d, batch %d/%s, timeout %s\n\n",
+		cfg.Players, cfg.Arrival, cfg.Concurrency, cfg.BatchSize, cfg.MaxWait, cfg.RunTimeout)
+
+	for _, p := range patterns {
+		result, err := p.run(ctx, cfg)
+		if err != nil {
+			slog.Error("pattern run failed", "pattern", p.name, "err", err)
+			os.Exit(1)
+		}
+		printResult(p.name, result)
+	}
+}
+
+// serveBufconn starts srv over an in-process bufconn listener and returns a
+// client connection dialed into it.
+func serveBufconn(ctx context.Context, srv *grpc.Server) (*grpc.ClientConn, error) {
+	lis := bufconn.Listen(1024 * 1024)
+	go func() {
+		_ = srv.Serve(lis)
+	}()
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return lis.DialContext(ctx)
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+func runA1(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+	srv := grpc.NewServer()
+	externalv1.RegisterExternalMatchmakingA1ServiceServer(srv, external.NewA1Server(int(cfg.MatchSize)))
+	conn, err := serveBufconn(ctx, srv)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(); srv.GracefulStop() }()
+
+	decider, err := benchmark.NewA1Decider(ctx, externalv1.NewExternalMatchmakingA1ServiceClient(conn))
+	if err != nil {
+		return nil, err
+	}
+	return benchmark.Run(ctx, cfg, decider, decider)
+}
+
+func runA2(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+	srv := grpc.NewServer()
+	externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, external.NewA2Server(int(cfg.MatchSize)))
+	conn, err := serveBufconn(ctx, srv)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(); srv.GracefulStop() }()
+
+	decider := benchmark.NewA2Decider(externalv1.NewExternalMatchmakingA2ServiceClient(conn))
+	return benchmark.Run(ctx, cfg, decider, decider)
+}
+
+func runB(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+	srv := grpc.NewServer()
+	externalv1.RegisterExternalMatchmakingBServiceServer(srv, external.NewBServer(int(cfg.MatchSize)))
+	conn, err := serveBufconn(ctx, srv)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(); srv.GracefulStop() }()
+
+	decider := benchmark.NewBDecider(externalv1.NewExternalMatchmakingBServiceClient(conn), cfg.BatchSize, cfg.MaxWait)
+	return benchmark.Run(ctx, cfg, decider, decider)
+}
+
+func runC(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+	srv := grpc.NewServer()
+	externalv1.RegisterExternalMatchmakingCServiceServer(srv, external.NewCServer(int(cfg.MatchSize)))
+	conn, err := serveBufconn(ctx, srv)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(); srv.GracefulStop() }()
+
+	decider, err := benchmark.NewCDecider(ctx, externalv1.NewExternalMatchmakingCServiceClient(conn))
+	if err != nil {
+		return nil, err
+	}
+	return benchmark.Run(ctx, cfg, decider, decider)
+}
+
+func printResult(pattern string, r *benchmark.Result) {
+	fmt.Printf("pattern %s\n", pattern)
+	fmt.Printf("  matched:              %d/%d (%.1f%%)\n", r.Matched, r.Players, r.MatchRate*100)
+	fmt.Printf("  matched/sec:          %.1f\n", r.MatchedPerSec)
+	fmt.Printf("  wall time:            %s\n", r.WallTime)
+	fmt.Printf("  enqueue->MatchFound:  p50 %s  p95 %s  p99 %s\n", r.LatencyP50, r.LatencyP95, r.LatencyP99)
+	fmt.Printf("  requests/player:      %.2f\n", r.RequestsPerPlayer)
+	fmt.Printf("  bytes/player:         %.0f\n", r.BytesPerPlayer)
+	fmt.Printf("  rejections:           %s (rate %.2f)\n", formatRejections(r.Rejections), r.RejectionRate)
+	if r.PoolLagMax > 0 || r.PoolLagAvg > 0 {
+		fmt.Printf("  pool version lag:     avg %.2f  max %d\n", r.PoolLagAvg, r.PoolLagMax)
+	}
+	fmt.Println()
+}
+
+func formatRejections(rejections map[string]int64) string {
+	if len(rejections) == 0 {
+		return "none"
+	}
+	out := ""
+	for _, reason := range []string{"membership", "capacity", "collision", "not_seated"} {
+		if n := rejections[reason]; n > 0 {
+			if out != "" {
+				out += ", "
+			}
+			out += fmt.Sprintf("%s=%d", reason, n)
+		}
+	}
+	if out == "" {
+		return "none"
+	}
+	return out
+}

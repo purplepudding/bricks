@@ -1,0 +1,217 @@
+syntax = "proto3";
+
+// Package bricks.external.v1.matchmaking defines Bricks' first externally
+// implemented API: the contract under which a third-party matchmaking service
+// receives the information Bricks has collected and returns proposed match
+// updates as it sees fit.
+//
+// Contract semantics for external implementers:
+//
+//   - Player information is read-only input. Implementations receive player
+//     identity, address, latency, region, and enqueue time; they MUST NOT
+//     expect to modify Bricks state through these fields.
+//   - Immediacy obligation: an implementation SHALL return a proposed match
+//     update the instant it is decided — without batching, without waiting for
+//     pool synchronization, and without performing additional work.
+//   - The open match pool view may be stale: Bricks validates every proposed
+//     update against its own match configuration (membership, capacity, and
+//     in-flight collision) before accepting it, and propagates pool updates
+//     immediately on acceptance so implementers can resync.
+//
+// This is an internal gRPC contract called by the Bricks matchmaking worker,
+// never by players, so it carries no google.api.http annotations.
+package bricks.external.v1.matchmaking;
+
+option go_package = "bricks/external/v1/matchmaking";
+
+// PlayerInfo carries the information Bricks has collected about a player.
+// It is read-only input for the external service.
+message PlayerInfo {
+  // Identity of the player.
+  string id = 1;
+  // Network address the player is reachable at.
+  string address = 2;
+  // Round-trip latency to Bricks, in milliseconds.
+  int32 latency_ms = 3;
+  // Region the player is connecting from.
+  string region = 4;
+  // Time the player was enqueued for matchmaking, unix milliseconds.
+  int64 queued_at_unix_ms = 5;
+}
+
+// MatchInfo describes an open match Bricks holds. party_count is the number
+// of players seated in the match; it is the figure external implementations
+// compare against the configured match size when deciding whether a match
+// has room.
+message MatchInfo {
+  // Identifier of the open match.
+  string match_id = 1;
+  // Players seated in the match so far.
+  repeated PlayerInfo players = 2;
+  // Number of players seated in the match.
+  int32 party_count = 3;
+}
+
+// MatchPool is a snapshot of the open match pool. The version increases
+// monotonically with every propagation, so an external service can detect
+// missed updates (for example after a reconnection) and resync. The view may
+// be stale by the time a decision is made; Bricks validates every proposed
+// update before accepting it.
+message MatchPool {
+  // Monotonically increasing version of this pool snapshot.
+  uint64 version = 1;
+  // Open matches Bricks currently holds.
+  repeated MatchInfo matches = 2;
+}
+
+// PlayerPlacement seats a player into a match. team_index is always 0 until a
+// team or server allocator exists; proposals carry no server information.
+message PlayerPlacement {
+  // Identity of the player being seated.
+  string player_id = 1;
+  // Index of the team the player is placed on; always 0 for now.
+  int32 team_index = 2;
+}
+
+// ProposedMatchUpdate is a proposed placement decision. It carries a match
+// identifier and the player placements that this decision seats — a delta,
+// not a full roster — which Bricks merges into its open match on acceptance.
+//
+// Immediacy obligation: return the proposed update the instant the decision
+// is made; do not batch, wait for pool synchronization, or do additional work.
+message ProposedMatchUpdate {
+  // Identifier of the match the placements belong to. An empty identifier
+  // asks Bricks to seat the placements as a new match.
+  string match_id = 1;
+  // Players this decision seats, merged into the match on acceptance.
+  repeated PlayerPlacement placements = 2;
+}
+
+// ExternalMatchmakingA1Service is candidate shape A1: a unary SubmitPlayer
+// per player plus a client-streaming SyncPool through which Bricks pushes
+// pool updates immediately on acceptance. The external service decides each
+// player against the pool it last saw and returns the proposal immediately.
+service ExternalMatchmakingA1Service {
+  // SubmitPlayer sends one player's information for match resolution. The
+  // service MUST return a ProposedMatchUpdate the instant it is decided.
+  // The player information is read-only input, and the service's pool view
+  // (last received on SyncPool) may be stale; Bricks validates the proposal.
+  rpc SubmitPlayer(SubmitPlayerRequest) returns (SubmitPlayerResponse);
+
+  // SyncPool is a client-streaming RPC through which Bricks propagates open
+  // match pool snapshots to the external service immediately on acceptance,
+  // never on a periodic sweep. Pool versions increase monotonically; a gap
+  // means the service missed an update and SHOULD resync its decisions.
+  rpc SyncPool(stream SyncPoolRequest) returns (SyncPoolResponse);
+}
+
+// SubmitPlayerRequest carries one player for match resolution.
+message SubmitPlayerRequest {
+  // The player to resolve a match for; read-only input.
+  PlayerInfo player = 1;
+}
+
+// SubmitPlayerResponse carries the proposal for the submitted player.
+message SubmitPlayerResponse {
+  // The proposal for this player, returned the instant it is decided.
+  ProposedMatchUpdate update = 1;
+}
+
+// SyncPoolRequest carries an open match pool snapshot from Bricks.
+message SyncPoolRequest {
+  // The open match pool snapshot, propagated immediately on acceptance.
+  MatchPool pool = 1;
+}
+
+// SyncPoolResponse acknowledges the stream; Bricks relies on the monotonic
+// pool version to detect missed updates rather than on per-message acks.
+message SyncPoolResponse {}
+
+// ExternalMatchmakingA2Service is candidate shape A2: a unary submission with
+// the pool piggybacked on every request. Each request therefore carries a
+// fresh pool snapshot by construction — the next request after an acceptance
+// always sees the updated pool — at the cost of payload amplification at
+// large pools.
+service ExternalMatchmakingA2Service {
+  // SubmitPlayerWithPool sends one player's information together with the
+  // current open match pool. The service MUST return a ProposedMatchUpdate
+  // the instant it is decided. Player information is read-only input and the
+  // pool view may be stale; Bricks validates the proposal.
+  rpc SubmitPlayerWithPool(SubmitPlayerWithPoolRequest) returns (SubmitPlayerWithPoolResponse);
+}
+
+// SubmitPlayerWithPoolRequest carries one player and the pool snapshot.
+message SubmitPlayerWithPoolRequest {
+  // The player to resolve a match for; read-only input.
+  PlayerInfo player = 1;
+  // The open match pool snapshot at decision time; may be stale, Bricks
+  // validates the proposal.
+  MatchPool pool = 2;
+}
+
+// SubmitPlayerWithPoolResponse carries the proposal for the submitted player.
+message SubmitPlayerWithPoolResponse {
+  // The proposal for this player, returned the instant it is decided.
+  ProposedMatchUpdate update = 1;
+}
+
+// ExternalMatchmakingBService is candidate shape B: batch submission. Bricks
+// groups players into batches (batch size and wait deadline are worker-side
+// controls, not API fields) and submits each batch with a pool snapshot. The
+// external service returns one proposal per player. B's batch window is
+// inherently wider than the per-player shapes: players wait for the batch
+// deadline — a measured cost, not a defect.
+service ExternalMatchmakingBService {
+  // SubmitBatch submits a batch of players with the current open match pool.
+  // The service MUST return one proposal per player, each the instant its
+  // decision is made. Player information is read-only input and the pool view
+  // may be stale; Bricks validates every proposal.
+  rpc SubmitBatch(SubmitBatchRequest) returns (SubmitBatchResponse);
+}
+
+// SubmitBatchRequest carries a batch of players and the pool snapshot.
+message SubmitBatchRequest {
+  // The players in this batch; read-only input.
+  repeated PlayerInfo players = 1;
+  // The open match pool snapshot at submission time; may be stale, Bricks
+  // validates every proposal.
+  MatchPool pool = 2;
+}
+
+// SubmitBatchResponse carries one proposal per submitted player.
+message SubmitBatchResponse {
+  // One proposal per submitted player, in submission order.
+  repeated ProposedMatchUpdate updates = 1;
+}
+
+// ExternalMatchmakingCService is candidate shape C: a bidirectional session.
+// One long-lived stream multiplexes player submissions and pool updates in
+// both directions; the service returns proposals as it decides them. The
+// session carries the most lifecycle complexity of the four shapes.
+service ExternalMatchmakingCService {
+  // Session multiplexes player submissions (read-only input) and open match
+  // pool updates over one bidirectional stream. For each player the service
+  // MUST return a ProposedMatchUpdate the instant it is decided. The pool
+  // view may be stale; Bricks validates every proposal.
+  rpc Session(stream SessionRequest) returns (stream SessionResponse);
+}
+
+// SessionRequest is one message on the session stream: either a player to
+// resolve or a pool snapshot update from Bricks.
+message SessionRequest {
+  // One message per session request: either a player to resolve or a pool
+  // snapshot update.
+  oneof message {
+    // A player to resolve a match for; read-only input.
+    PlayerInfo player = 1;
+    // The open match pool snapshot; may be stale, Bricks validates proposals.
+    MatchPool pool = 2;
+  }
+}
+
+// SessionResponse carries the proposal for the player the response answers.
+message SessionResponse {
+  // The proposal for the player this response answers, returned the instant
+  // it is decided.
+  ProposedMatchUpdate update = 1;
+}

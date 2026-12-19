@@ -101,4 +101,3 @@ func PlayerFromDoc(key string, doc map[string]string) core.Player {
 	}
 	return player
 }
-

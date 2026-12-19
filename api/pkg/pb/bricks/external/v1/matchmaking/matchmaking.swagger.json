@@ -1,0 +1,63 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "bricks/external/v1/matchmaking/matchmaking.proto",
+    "description": "Package bricks.external.v1.matchmaking defines Bricks' first externally\nimplemented API: the contract under which a third-party matchmaking service\nreceives the information Bricks has collected and returns proposed match\nupdates as it sees fit.\n\nContract semantics for external implementers:\n\n  - Player information is read-only input. Implementations receive player\n    identity, address, latency, region, and enqueue time; they MUST NOT\n    expect to modify Bricks state through these fields.\n  - Immediacy obligation: an implementation SHALL return a proposed match\n    update the instant it is decided — without batching, without waiting for\n    pool synchronization, and without performing additional work.\n  - The open match pool view may be stale: Bricks validates every proposed\n    update against its own match configuration (membership, capacity, and\n    in-flight collision) before accepting it, and propagates pool updates\n    immediately on acceptance so implementers can resync.\n\nThis is an internal gRPC contract called by the Bricks matchmaking worker,\nnever by players, so it carries no google.api.http annotations.",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "ExternalMatchmakingA1Service",
+      "description": "ExternalMatchmakingA1Service is candidate shape A1: a unary SubmitPlayer\nper player plus a client-streaming SyncPool through which Bricks pushes\npool updates immediately on acceptance. The external service decides each\nplayer against the pool it last saw and returns the proposal immediately."
+    },
+    {
+      "name": "ExternalMatchmakingA2Service",
+      "description": "ExternalMatchmakingA2Service is candidate shape A2: a unary submission with\nthe pool piggybacked on every request. Each request therefore carries a\nfresh pool snapshot by construction — the next request after an acceptance\nalways sees the updated pool — at the cost of payload amplification at\nlarge pools."
+    },
+    {
+      "name": "ExternalMatchmakingBService",
+      "description": "ExternalMatchmakingBService is candidate shape B: batch submission. Bricks\ngroups players into batches (batch size and wait deadline are worker-side\ncontrols, not API fields) and submits each batch with a pool snapshot. The\nexternal service returns one proposal per player. B's batch window is\ninherently wider than the per-player shapes: players wait for the batch\ndeadline — a measured cost, not a defect."
+    },
+    {
+      "name": "ExternalMatchmakingCService",
+      "description": "ExternalMatchmakingCService is candidate shape C: a bidirectional session.\nOne long-lived stream multiplexes player submissions and pool updates in\nboth directions; the service returns proposals as it decides them. The\nsession carries the most lifecycle complexity of the four shapes."
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "rpcStatus": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/protobufAny"
+          }
+        }
+      }
+    }
+  }
+}

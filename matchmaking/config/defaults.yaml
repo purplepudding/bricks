@@ -12,5 +12,9 @@ queue_size: 100
 match_size: 2
 worker_concurrency: 1
 
+# Empty: the decider seam is disabled and the worker runs the local
+# match-resolution strategy. Set to an external service address to enable.
+external_addr: ""
+
 leaver_timeout: 30s
 leaver_patchiness: 5s

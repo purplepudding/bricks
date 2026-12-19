@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"time"
 
-	matchmakingv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/matchmaking"
 	"github.com/purplepudding/bricks/lib/clients/natscli"
 	"github.com/purplepudding/bricks/lib/config"
 	matchmakingcfg "github.com/purplepudding/bricks/matchmaking/config"
@@ -31,25 +30,41 @@ func main() {
 	bus := core.NewNATSBus(js)
 
 	// Create worker config
+	leaverTimeout, err := time.ParseDuration(cfg.LeaverTimeout)
+	if err != nil {
+		slog.Error("invalid leaver_timeout", "err", err)
+		return
+	}
+	leaverPatchiness, err := time.ParseDuration(cfg.LeaverPatchiness)
+	if err != nil {
+		slog.Error("invalid leaver_patchiness", "err", err)
+		return
+	}
 	wcfg := worker.WorkerConfig{
-		QueueSize:        100,
-		MatchSize:        2,
-		Concurrency:      1,
+		QueueSize:        cfg.QueueSize,
+		MatchSize:        cfg.MatchSize,
+		Concurrency:      cfg.WorkerConcurrency,
 		NATSURL:          cfg.NATS.URL,
-		LeaverTimeout:    30 * time.Second,
-		LeaverPatchiness: 5 * time.Second,
+		LeaverTimeout:    leaverTimeout,
+		LeaverPatchiness: leaverPatchiness,
 	}
 
-	// Create worker with match strategy implementation
-	w := worker.NewWorker(bus, func(ctx context.Context, playerID string) (*matchmakingv1.Match, error) {
-		// TODO: implement actual match resolution (existing match or new match + server)
-		return &matchmakingv1.Match{}, nil
-	}, wcfg)
+	// Wire the match decider seam. An empty external address disables the
+	// seam: the worker runs the local match-resolution strategy and never
+	// calls an external service.
+	decider, err := worker.NewDecider(cfg.ExternalAddr)
+	if err != nil {
+		slog.Error("failed to create match decider", "err", err)
+		return
+	}
+
+	// Create worker
+	w := worker.NewWorker(bus, decider, wcfg)
 
 	slog.Info("starting matchmaking worker")
 
 	// Run the worker
-	ctx, cancel := context.WithTimeout(context.Background(), 0*time.Second) // Never timeout for worker
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	if err := w.Run(ctx); err != nil {

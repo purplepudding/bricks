@@ -2,12 +2,26 @@ package worker
 
 import (
 	"context"
-	"fmt"
+	"log/slog"
+	"sort"
+	"sync"
 	"time"
 
-	matchmakingv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/matchmaking"
+	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
 )
+
+// Guardrail rejection reasons counted by the worker.
+const (
+	reasonMembership = "membership" // a referenced player is no longer waiting
+	reasonCapacity   = "capacity"   // the merged match would exceed match_size
+	reasonCollision  = "collision"  // a referenced player is claimed by another in-flight decision
+	reasonNotSeated  = "not_seated" // the proposal does not seat the player it was made for
+)
+
+// defaultMaxRetries is the default cap on re-enqueues after a proposal is
+// rejected; a player exceeding the cap is dropped as timed out.
+const defaultMaxRetries = 3
 
 // WorkerConfig holds the configuration for the matchmaking worker.
 type WorkerConfig struct {
@@ -17,29 +31,64 @@ type WorkerConfig struct {
 	NATSURL          string
 	LeaverTimeout    time.Duration
 	LeaverPatchiness time.Duration
+	// MaxRetries caps how often a player may be re-enqueued after its
+	// proposed match update is rejected; zero selects defaultMaxRetries.
+	MaxRetries int32
 }
 
-// Worker implements the matchmaking worker loop: dequeue → match → place → publish.
+// Worker implements the matchmaking worker loop: dequeue → decide →
+// validate (guardrail) → place → publish. Decisions are issued concurrently,
+// bounded by WorkerConfig.Concurrency, while proposal validation and
+// acceptance are serialized so the guardrail state stays consistent.
 type Worker struct {
-	bus       core.MatchmakingBus
-	findMatch func(ctx context.Context, playerID string) (*matchmakingv1.Match, error)
-	cfg       WorkerConfig
+	bus     core.MatchmakingBus
+	decider MatchDecider
+	cfg     WorkerConfig
+
+	// Guardrail and pool state; mu guards everything below.
+	mu          sync.Mutex
+	queue       []core.Player            // latest waiting-player snapshot (ListQueuedPlayers)
+	inFlight    map[string]core.Player   // dequeued players awaiting a decision
+	seated      map[string]struct{}      // players seated by accepted proposals (no longer waiting)
+	retries     map[string]int           // re-enqueue count per player
+	openMatches map[string][]core.Player // open-match registry: match id -> seated players
+	poolVersion uint64                   // monotonic pool version, advanced on every propagation
+	rejections  map[string]int64         // guardrail rejection counters by reason
 }
 
-// NewWorker creates a new Worker instance. The findMatch strategy hook resolves
-// the match (and optional server) for a player; a nil Match with a nil error
-// means "create a new match".
-func NewWorker(bus core.MatchmakingBus, findMatch func(ctx context.Context, playerID string) (*matchmakingv1.Match, error), cfg WorkerConfig) *Worker {
+// NewWorker creates a new Worker instance. The decider seam resolves match
+// decisions for dequeued players (external service or local strategy); every
+// proposed update is validated against match configuration before acceptance.
+func NewWorker(bus core.MatchmakingBus, decider MatchDecider, cfg WorkerConfig) *Worker {
 	return &Worker{
-		bus:       bus,
-		findMatch: findMatch,
-		cfg:       cfg,
+		bus:         bus,
+		decider:     decider,
+		cfg:         cfg,
+		inFlight:    make(map[string]core.Player),
+		seated:      make(map[string]struct{}),
+		retries:     make(map[string]int),
+		openMatches: make(map[string][]core.Player),
+		rejections:  make(map[string]int64),
 	}
 }
 
-// Run starts the worker loop. It continuously dequeues players, finds matches,
-// places them, and publishes results.
+// Run starts the worker loop. It continuously dequeues players and issues
+// match decisions concurrently (bounded by Concurrency), keeping multiple
+// decisions in flight; accepted proposals are published and the pool snapshot
+// is refreshed on each acceptance. It returns when the context is cancelled.
 func (w *Worker) Run(ctx context.Context) error {
+	// Seed the waiting-player snapshot so membership checks have a baseline.
+	w.refreshQueue(ctx)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Bound the number of in-flight decisions.
+	limits := make(chan struct{}, max(1, int(w.cfg.Concurrency)))
+	results := make(chan decisionResult)
+
+	go w.applyResults(ctx, results)
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -60,40 +109,372 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 		}
 
-		// Find a match for this player
-		hint, err := w.findMatch(ctx, player.ID)
-		if err != nil {
-			fmt.Printf("error finding match for player %s: %v\n", player.ID, err)
-			continue
+		// Track the player as in-flight and snapshot the pool for the decision.
+		w.markInFlight(player)
+		pool := w.poolSnapshot()
+
+		// Bound concurrency; if shutting down, release the claim and stop.
+		select {
+		case limits <- struct{}{}:
+		case <-ctx.Done():
+			w.unmarkInFlight(player.ID)
+			return ctx.Err()
 		}
 
-		// Carry the resolved server (if any) into the match being placed.
-		var server core.Server
-		if hint.GetServer() != nil {
-			server = core.Server{Name: hint.GetServer().GetName()}
-		}
-
-		// Place the player into a match
-		var match core.Match
-		if hint.GetMatchId() != "" {
-			// Existing match - transition player to matched and add to that match
-			match = core.Match{
-				MatchId: hint.GetMatchId(),
-				Parties: [][]core.Player{[]core.Player{player}},
-				Server:  server,
+		go func(player core.Player, pool *externalv1.MatchPool) {
+			defer func() { <-limits }()
+			proposal, err := w.decider.Decide(ctx, player, pool)
+			select {
+			case results <- decisionResult{player: player, proposal: proposal, err: err}:
+			case <-ctx.Done():
 			}
-		} else {
-			// Create a new match of configured size
-			match = core.Match{
-				Parties: [][]core.Player{[]core.Player{player}},
-				Server:  server,
-			}
-		}
+		}(player, pool)
+	}
+}
 
-		// Publish the match result
-		err = w.bus.PublishMatch(ctx, match)
-		if err != nil {
-			fmt.Printf("error publishing match for player %s: %v\n", player.ID, err)
+// decisionResult carries one decision outcome back to the applier.
+type decisionResult struct {
+	player   core.Player
+	proposal *externalv1.ProposedMatchUpdate
+	err      error
+}
+
+// applyResults validates and applies decision outcomes serially, keeping the
+// guardrail state (in-flight claims, seated players, retry counts) consistent.
+func (w *Worker) applyResults(ctx context.Context, results <-chan decisionResult) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case res := <-results:
+			w.handleDecision(ctx, res)
 		}
 	}
+}
+
+// handleDecision applies one decision outcome: an external failure is logged
+// and skipped (the player is not matched but the worker continues); a valid
+// proposal is accepted (merged, pool refreshed); a rejected proposal
+// re-enqueues the player preserving wait time until the retry cap, then drops
+// the player as timed out. A match is published when it is a complete
+// decision (empty match id — the local stub's per-player shape) or when the
+// merged tracked match reaches the configured match size, so every player
+// receives exactly one match result.
+func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
+	w.mu.Lock()
+	if res.err != nil {
+		// External service failure: log with context, do not publish, continue.
+		w.unmarkInFlightLocked(res.player.ID)
+		w.mu.Unlock()
+		slog.Error("matchmaking decision failed; player not matched",
+			"player", res.player.ID, "err", res.err)
+		return
+	}
+
+	reason := w.validateProposalLocked(res.player, res.proposal)
+	if reason != "" {
+		w.unmarkInFlightLocked(res.player.ID)
+		requeue := w.prepareRejectionLocked(res.player, reason)
+		w.mu.Unlock()
+		if requeue != nil {
+			if err := w.bus.EnqueuePlayer(ctx, *requeue); err != nil {
+				slog.Error("failed to re-enqueue player after proposal rejection",
+					"player", res.player.ID, "err", err)
+			}
+		}
+		return
+	}
+
+	match, publish := w.mergeAndSeatLocked(res.player, res.proposal)
+	w.mu.Unlock()
+
+	if publish {
+		// Players in the match receive the result.
+		if err := w.bus.PublishMatch(ctx, match); err != nil {
+			slog.Error("failed to publish match", "match", match.MatchId, "err", err)
+		}
+	}
+	// Propagate the updated pool immediately on acceptance (never a periodic
+	// sweep): refresh the waiting-player snapshot and advance the pool version.
+	w.refreshPool(ctx)
+}
+
+// validateProposalLocked checks a proposed update against match configuration
+// and returns the rejection reason, or "" when the proposal is accepted:
+//
+//   - the proposal must seat the player it was made for (otherwise the player
+//     would be lost: dequeued, never matched, never re-enqueued);
+//   - membership: every referenced player must still be waiting (not seated
+//     by an accepted proposal, not absent from the queue snapshot);
+//   - capacity: the resulting party count must not exceed match_size;
+//   - collision: no referenced player (other than the player this decision
+//     is for) may be the subject of another in-flight decision — concurrent
+//     decisions both see a pool without each other's pending match, and this
+//     check prevents double-use.
+func (w *Worker) validateProposalLocked(player core.Player, proposal *externalv1.ProposedMatchUpdate) string {
+	if proposal == nil || !proposalSeatsPlayer(proposal, player.ID) {
+		return reasonNotSeated
+	}
+
+	for _, placement := range proposal.GetPlacements() {
+		if !w.isWaitingLocked(placement.GetPlayerId(), player.ID) {
+			return reasonMembership
+		}
+	}
+
+	// Placements are a delta merged into the open match; party_count counts
+	// seated players (each player is its own party until teams exist).
+	seen := make(map[string]struct{}, len(proposal.GetPlacements()))
+	for _, existing := range w.openMatches[proposal.GetMatchId()] {
+		seen[existing.ID] = struct{}{}
+	}
+	for _, placement := range proposal.GetPlacements() {
+		seen[placement.GetPlayerId()] = struct{}{}
+	}
+	if len(seen) > w.maxMatchSize() {
+		return reasonCapacity
+	}
+
+	for _, placement := range proposal.GetPlacements() {
+		id := placement.GetPlayerId()
+		if id != player.ID && w.isInFlightLocked(id) {
+			return reasonCollision
+		}
+	}
+	return ""
+}
+
+// isWaitingLocked reports whether the referenced player is currently waiting:
+// known seated players are no longer waiting; the player being decided and
+// other in-flight players are still waiting; everyone else must be present in
+// the latest queue snapshot.
+func (w *Worker) isWaitingLocked(id string, subject string) bool {
+	if _, ok := w.seated[id]; ok {
+		return false
+	}
+	if id == subject {
+		return true
+	}
+	if w.isInFlightLocked(id) {
+		return true
+	}
+	for _, p := range w.queue {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeAndSeatLocked merges the proposal's placements into the indicated open
+// match (creating it when unknown) and marks the seated players. It reports
+// whether the match should be published: an empty match id seats the
+// placements as a new untracked match — a complete decision, published
+// immediately, preserving the worker's original publish behavior for the
+// local stub strategy; a tracked match is published only when the merged
+// roster reaches the configured match size, so partial matches stay in the
+// open pool for the external service to fill and every player receives
+// exactly one match result.
+func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.ProposedMatchUpdate) (core.Match, bool) {
+	matchID := proposal.GetMatchId()
+
+	// Resolve player objects: the subject from the decision, other referenced
+	// players from the queue snapshot (membership guarantees they are there).
+	merged := make([]core.Player, 0, len(w.openMatches[matchID])+len(proposal.GetPlacements()))
+	index := make(map[string]int, cap(merged))
+	add := func(p core.Player) {
+		if _, dup := index[p.ID]; dup {
+			return
+		}
+		index[p.ID] = len(merged)
+		merged = append(merged, p)
+	}
+
+	if matchID == "" {
+		// New untracked match: seat the proposal's players directly. The
+		// proposal is a complete decision, so it is published immediately.
+		for _, placement := range proposal.GetPlacements() {
+			if placement.GetPlayerId() == player.ID {
+				add(player)
+				continue
+			}
+			if p, ok := w.findQueuedLocked(placement.GetPlayerId()); ok {
+				add(p)
+			}
+		}
+		for _, p := range merged {
+			w.seated[p.ID] = struct{}{}
+		}
+		return core.Match{
+			MatchId: matchID,
+			Parties: [][]core.Player{merged},
+		}, true
+	}
+
+	// Merge into the open match: existing seated players first, then the
+	// delta placements. The match publishes only when this acceptance fills
+	// it to the configured match size (a full match can receive no further
+	// accepted placements — the capacity check rejects them).
+	before := len(w.openMatches[matchID])
+	for _, existing := range w.openMatches[matchID] {
+		add(existing)
+	}
+	for _, placement := range proposal.GetPlacements() {
+		if placement.GetPlayerId() == player.ID {
+			add(player)
+			continue
+		}
+		if p, ok := w.findQueuedLocked(placement.GetPlayerId()); ok {
+			add(p)
+		}
+	}
+	w.openMatches[matchID] = merged
+
+	for _, p := range merged {
+		w.seated[p.ID] = struct{}{}
+	}
+
+	publish := before < w.maxMatchSize() && len(merged) >= w.maxMatchSize()
+	return core.Match{
+		MatchId: matchID,
+		Parties: [][]core.Player{merged},
+	}, publish
+}
+
+// prepareRejectionLocked counts the rejection and decides the player's fate:
+// re-enqueue preserving CreatedAt while under the retry cap, otherwise drop
+// as timed out (existing leaver semantics apply; the player is not published).
+func (w *Worker) prepareRejectionLocked(player core.Player, reason string) *core.Player {
+	w.rejections[reason]++
+
+	attempts := w.retries[player.ID]
+	if attempts >= w.maxRetries() {
+		delete(w.retries, player.ID)
+		slog.Warn("dropping player as timed out: proposal retry cap exhausted",
+			"player", player.ID, "reason", reason, "attempts", attempts)
+		return nil
+	}
+	w.retries[player.ID] = attempts + 1
+	// Preserve wait time: the original record, including CreatedAt, is
+	// re-enqueued as-is.
+	requeued := player
+	return &requeued
+}
+
+// poolSnapshot builds the current open match pool for a decision. The version
+// advances monotonically on every propagation (each acceptance).
+func (w *Worker) poolSnapshot() *externalv1.MatchPool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	pool := &externalv1.MatchPool{Version: w.poolVersion}
+	ids := make([]string, 0, len(w.openMatches))
+	for id := range w.openMatches {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids) // deterministic pool ordering
+	for _, id := range ids {
+		players := w.openMatches[id]
+		info := &externalv1.MatchInfo{
+			MatchId:    id,
+			PartyCount: int32(len(players)),
+		}
+		for _, p := range players {
+			info.Players = append(info.Players, playerInfo(p))
+		}
+		pool.Matches = append(pool.Matches, info)
+	}
+	return pool
+}
+
+// refreshQueue re-reads the waiting-player snapshot from the bus.
+func (w *Worker) refreshQueue(ctx context.Context) {
+	players, err := w.bus.ListQueuedPlayers(ctx)
+	if err != nil {
+		slog.Error("failed to list queued players", "err", err)
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.queue = players
+}
+
+// refreshPool propagates the updated pool immediately after an acceptance:
+// the waiting-player snapshot is re-read and the pool version advances.
+func (w *Worker) refreshPool(ctx context.Context) {
+	players, err := w.bus.ListQueuedPlayers(ctx)
+	if err != nil {
+		slog.Error("failed to refresh queued players after acceptance", "err", err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.poolVersion++
+	if err == nil {
+		w.queue = players
+	}
+}
+
+func (w *Worker) markInFlight(player core.Player) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.inFlight[player.ID] = player
+}
+
+func (w *Worker) unmarkInFlight(id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unmarkInFlightLocked(id)
+}
+
+func (w *Worker) unmarkInFlightLocked(id string) {
+	delete(w.inFlight, id)
+}
+
+func (w *Worker) isInFlightLocked(id string) bool {
+	_, ok := w.inFlight[id]
+	return ok
+}
+
+func (w *Worker) findQueuedLocked(id string) (core.Player, bool) {
+	for _, p := range w.queue {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return core.Player{}, false
+}
+
+func (w *Worker) maxMatchSize() int {
+	return max(int(w.cfg.MatchSize), 1)
+}
+
+func (w *Worker) maxRetries() int {
+	if w.cfg.MaxRetries <= 0 {
+		return defaultMaxRetries
+	}
+	return int(w.cfg.MaxRetries)
+}
+
+// proposalSeatsPlayer reports whether the proposal seats the named player.
+func proposalSeatsPlayer(proposal *externalv1.ProposedMatchUpdate, playerID string) bool {
+	for _, placement := range proposal.GetPlacements() {
+		if placement.GetPlayerId() == playerID {
+			return true
+		}
+	}
+	return false
+}
+
+// RejectionsByReason returns a copy of the guardrail rejection counters keyed
+// by rejection reason ("membership", "capacity", "collision", "not_seated").
+// The benchmark harness uses these to quantify the guardrail tax per wire
+// pattern.
+func (w *Worker) RejectionsByReason() map[string]int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make(map[string]int64, len(w.rejections))
+	for reason, count := range w.rejections {
+		out[reason] = count
+	}
+	return out
 }

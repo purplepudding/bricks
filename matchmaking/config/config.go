@@ -20,4 +20,8 @@ type Config struct {
 	WorkerConcurrency   int32            `koanf:"worker_concurrency"`
 	LeaverTimeout       string           `koanf:"leaver_timeout"`
 	LeaverPatchiness    string           `koanf:"leaver_patchiness"`
+	// ExternalAddr is the address of the external matchmaking service the
+	// worker submits players to through the decider seam. Empty means the
+	// seam is disabled and only the local strategy runs.
+	ExternalAddr string `koanf:"external_addr"`
 }
