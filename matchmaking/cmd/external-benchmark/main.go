@@ -29,6 +29,7 @@ func main() {
 	var (
 		players      = flag.Int("players", 400, "total players submitted per pattern")
 		arrival      = flag.Duration("arrival", 2*time.Millisecond, "interval between player arrivals")
+		rate         = flag.Float64("rate", 0, "arrival rate in players/sec; overrides -arrival when > 0")
 		concurrency  = flag.Int("concurrency", 8, "in-flight decisions per pattern")
 		runTimeout   = flag.Duration("run-timeout", 60*time.Second, "cap for each pattern run")
 		batchSize    = flag.Int("batch-size", 8, "worker-side batch size for pattern B")
@@ -36,9 +37,16 @@ func main() {
 	)
 	flag.Parse()
 
+	// -rate (players/sec) is the knob the spike profile scales by; it
+	// overrides -arrival when set.
+	arrivalInterval := *arrival
+	if *rate > 0 {
+		arrivalInterval = time.Duration(float64(time.Second) / *rate)
+	}
+
 	cfg := benchmark.Config{
 		Players:     *players,
-		Arrival:     *arrival,
+		Arrival:     arrivalInterval,
 		MatchSize:   2, // the existing configured match size (D7)
 		Concurrency: int32(*concurrency),
 		BatchSize:   *batchSize,
@@ -59,8 +67,8 @@ func main() {
 		{"C", runC},
 	}
 
-	fmt.Printf("load profile: %d players @ %s arrival, match_size 2, concurrency %d, batch %d/%s, timeout %s\n\n",
-		cfg.Players, cfg.Arrival, cfg.Concurrency, cfg.BatchSize, cfg.MaxWait, cfg.RunTimeout)
+	fmt.Printf("load profile: %d players @ %.0f players/sec (interval %s), match_size 2, concurrency %d, batch %d/%s, timeout %s\n\n",
+		cfg.Players, 1/cfg.Arrival.Seconds(), cfg.Arrival, cfg.Concurrency, cfg.BatchSize, cfg.MaxWait, cfg.RunTimeout)
 
 	for _, p := range patterns {
 		result, err := p.run(ctx, cfg)
