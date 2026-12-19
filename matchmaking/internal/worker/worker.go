@@ -335,6 +335,13 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 	}
 
 	publish := before < w.maxMatchSize() && len(merged) >= w.maxMatchSize()
+	if publish {
+		// Evict the completed match: the pool only carries matches that can
+		// still be filled, so the snapshot propagated to external services
+		// stays bounded by in-flight and partial matches instead of growing
+		// with every decision ever applied.
+		delete(w.openMatches, matchID)
+	}
 	return core.Match{
 		MatchId: matchID,
 		Parties: [][]core.Player{merged},

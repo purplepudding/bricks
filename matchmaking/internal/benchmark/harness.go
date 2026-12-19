@@ -131,7 +131,10 @@ func Run(ctx context.Context, cfg Config, decider worker.MatchDecider, stats Sta
 		latMu.Lock()
 		full := matched >= cfg.Players
 		latMu.Unlock()
-		if full {
+		// Stop waiting when everyone matched or the run deadline expired;
+		// without the deadline check a fired runCtx makes the select below
+		// permanently ready and this loop spins.
+		if full || runCtx.Err() != nil {
 			break
 		}
 		select {

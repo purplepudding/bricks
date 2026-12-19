@@ -103,8 +103,15 @@ func NewA1Decider(ctx context.Context, client externalv1.ExternalMatchmakingA1Se
 
 func (d *a1Decider) Decide(ctx context.Context, player core.Player, pool *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
 	// Measure the version gap at decision time, then push the fresh pool.
+	// A concurrent decision may have pushed a newer version than this snapshot
+	// carries (snapshots are taken at dispatch, pushes happen under the
+	// adapter lock); clamp the gap at zero instead of wrapping.
 	d.mu.Lock()
-	lag := pool.GetVersion() - d.pushed
+	gap := int64(pool.GetVersion()) - int64(d.pushed)
+	if gap < 0 {
+		gap = 0
+	}
+	lag := uint64(gap)
 	d.lagCount++
 	d.lagSum += lag
 	if lag > d.lagMax {

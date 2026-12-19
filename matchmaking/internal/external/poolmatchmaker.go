@@ -60,6 +60,11 @@ func (p *PoolMatchmaker) Decide(player *externalv1.PlayerInfo, pool *externalv1.
 		if _, ok := p.open[id]; ok {
 			continue
 		}
+		if len(m.GetPlayers()) >= p.matchSize {
+			// Full matches can never be filled again; do not adopt them into
+			// the registry so it stays bounded by open work.
+			continue
+		}
 		ids := make([]string, 0, len(m.GetPlayers()))
 		for _, seated := range m.GetPlayers() {
 			ids = append(ids, seated.GetId())
