@@ -189,3 +189,62 @@ func TestCServer_SessionOverBufconn(t *testing.T) {
 
 	require.NoError(t, stream.CloseSend())
 }
+
+// TestServer_RespondDelay verifies the WithRespondDelay option: a configured
+// range holds each response for at least the lower bound, an absent option
+// keeps responses prompt, and for B one delay covers the whole batch.
+func TestServer_RespondDelay(t *testing.T) {
+	t.Run("A2 holds the response for at least the delay lower bound", func(t *testing.T) {
+		srv := grpc.NewServer()
+		a2 := NewA2Server(2, WithRespondDelay(30*time.Millisecond, 40*time.Millisecond))
+		externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, a2)
+		conn := newBufconnConn(t, srv)
+		client := externalv1.NewExternalMatchmakingA2ServiceClient(conn)
+		ctx := testContext(t)
+
+		start := time.Now()
+		resp, err := client.SubmitPlayerWithPool(ctx, &externalv1.SubmitPlayerWithPoolRequest{
+			Player: &externalv1.PlayerInfo{Id: "p1"},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp.GetUpdate())
+		assert.GreaterOrEqual(t, time.Since(start), 30*time.Millisecond,
+			"response must not precede the delay lower bound")
+	})
+
+	t.Run("A2 without the option responds promptly", func(t *testing.T) {
+		srv := grpc.NewServer()
+		a2 := NewA2Server(2)
+		externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, a2)
+		conn := newBufconnConn(t, srv)
+		client := externalv1.NewExternalMatchmakingA2ServiceClient(conn)
+		ctx := testContext(t)
+
+		start := time.Now()
+		resp, err := client.SubmitPlayerWithPool(ctx, &externalv1.SubmitPlayerWithPoolRequest{
+			Player: &externalv1.PlayerInfo{Id: "p1"},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp.GetUpdate())
+		assert.Less(t, time.Since(start), 30*time.Millisecond,
+			"no delay configured")
+	})
+
+	t.Run("B delays once per batch", func(t *testing.T) {
+		srv := grpc.NewServer()
+		b := NewBServer(2, WithRespondDelay(30*time.Millisecond, 40*time.Millisecond))
+		externalv1.RegisterExternalMatchmakingBServiceServer(srv, b)
+		conn := newBufconnConn(t, srv)
+		client := externalv1.NewExternalMatchmakingBServiceClient(conn)
+		ctx := testContext(t)
+
+		start := time.Now()
+		resp, err := client.SubmitBatch(ctx, &externalv1.SubmitBatchRequest{
+			Players: []*externalv1.PlayerInfo{{Id: "p1"}, {Id: "p2"}},
+		})
+		require.NoError(t, err)
+		require.Len(t, resp.GetUpdates(), 2, "one proposal per submitted player")
+		assert.GreaterOrEqual(t, time.Since(start), 30*time.Millisecond,
+			"the single batch delay applies to every player in the batch")
+	})
+}

@@ -34,6 +34,8 @@ func main() {
 		runTimeout   = flag.Duration("run-timeout", 60*time.Second, "cap for each pattern run")
 		batchSize    = flag.Int("batch-size", 8, "worker-side batch size for pattern B")
 		batchMaxWait = flag.Duration("batch-max-wait", 10*time.Millisecond, "worker-side batch deadline for pattern B")
+		delayMin     = flag.Duration("delay-min", 0, "lower bound of the simulated external-service response delay (with -delay-max; 0 disables)")
+		delayMax     = flag.Duration("delay-max", 0, "upper bound of the simulated external-service response delay; 0 disables the delay")
 	)
 	flag.Parse()
 
@@ -57,18 +59,34 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// The service-latency delay is a server-side knob; each pattern's run
+	// function threads it into the reference server it stands up.
+	delayOpt := external.WithRespondDelay(*delayMin, *delayMax)
+
 	patterns := []struct {
 		name string
 		run  func(context.Context, benchmark.Config) (*benchmark.Result, error)
 	}{
-		{"A1", runA1},
-		{"A2", runA2},
-		{"B", runB},
-		{"C", runC},
+		{"A1", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+			return runA1(ctx, cfg, delayOpt)
+		}},
+		{"A2", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+			return runA2(ctx, cfg, delayOpt)
+		}},
+		{"B", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+			return runB(ctx, cfg, delayOpt)
+		}},
+		{"C", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+			return runC(ctx, cfg, delayOpt)
+		}},
 	}
 
-	fmt.Printf("load profile: %d players @ %.0f players/sec (interval %s), match_size 2, concurrency %d, batch %d/%s, timeout %s\n\n",
+	fmt.Printf("load profile: %d players @ %.0f players/sec (interval %s), match_size 2, concurrency %d, batch %d/%s, timeout %s",
 		cfg.Players, 1/cfg.Arrival.Seconds(), cfg.Arrival, cfg.Concurrency, cfg.BatchSize, cfg.MaxWait, cfg.RunTimeout)
+	if *delayMax > 0 {
+		fmt.Printf(", service delay %s-%s", *delayMin, *delayMax)
+	}
+	fmt.Printf("\n\n")
 
 	for _, p := range patterns {
 		result, err := p.run(ctx, cfg)
@@ -98,9 +116,9 @@ func serveBufconn(ctx context.Context, srv *grpc.Server) (*grpc.ClientConn, erro
 	return conn, nil
 }
 
-func runA1(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+func runA1(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
 	srv := grpc.NewServer()
-	externalv1.RegisterExternalMatchmakingA1ServiceServer(srv, external.NewA1Server(int(cfg.MatchSize)))
+	externalv1.RegisterExternalMatchmakingA1ServiceServer(srv, external.NewA1Server(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
 		return nil, err
@@ -114,9 +132,9 @@ func runA1(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error)
 	return benchmark.Run(ctx, cfg, decider, decider)
 }
 
-func runA2(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+func runA2(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
 	srv := grpc.NewServer()
-	externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, external.NewA2Server(int(cfg.MatchSize)))
+	externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, external.NewA2Server(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
 		return nil, err
@@ -127,9 +145,9 @@ func runA2(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error)
 	return benchmark.Run(ctx, cfg, decider, decider)
 }
 
-func runB(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+func runB(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
 	srv := grpc.NewServer()
-	externalv1.RegisterExternalMatchmakingBServiceServer(srv, external.NewBServer(int(cfg.MatchSize)))
+	externalv1.RegisterExternalMatchmakingBServiceServer(srv, external.NewBServer(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
 		return nil, err
@@ -140,9 +158,9 @@ func runB(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) 
 	return benchmark.Run(ctx, cfg, decider, decider)
 }
 
-func runC(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+func runC(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
 	srv := grpc.NewServer()
-	externalv1.RegisterExternalMatchmakingCServiceServer(srv, external.NewCServer(int(cfg.MatchSize)))
+	externalv1.RegisterExternalMatchmakingCServiceServer(srv, external.NewCServer(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
 		return nil, err

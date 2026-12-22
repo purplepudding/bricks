@@ -3,7 +3,9 @@ package external
 import (
 	"context"
 	"io"
+	"math/rand/v2"
 	"sync"
+	"time"
 
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"google.golang.org/grpc"
@@ -38,6 +40,50 @@ func (t *poolTracker) snapshot() *externalv1.MatchPool {
 	return t.pool
 }
 
+// ServerOption customizes a reference server for benchmark scenarios.
+type ServerOption func(*serverOptions)
+
+// serverOptions carries the benchmark-scenario knobs shared by the
+// reference servers.
+type serverOptions struct {
+	delayMin time.Duration
+	delayMax time.Duration
+}
+
+// WithRespondDelay makes every decision wait a uniformly random duration in
+// [min, max] before responding, simulating a slow external service. The
+// delay is disabled unless max is positive; a degenerate range (max <= min)
+// yields a fixed min delay.
+func WithRespondDelay(min, max time.Duration) ServerOption {
+	return func(o *serverOptions) {
+		o.delayMin, o.delayMax = min, max
+	}
+}
+
+// resolveServerOptions folds opts into a serverOptions value.
+func resolveServerOptions(opts []ServerOption) serverOptions {
+	var o serverOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
+
+// wait sleeps out the configured response delay, if any. Only submission
+// responses are delayed: the pool sync channels are push/apply paths with
+// no per-message response to slow down.
+func (o serverOptions) wait() {
+	if o.delayMax <= 0 {
+		return
+	}
+	span := int64(o.delayMax - o.delayMin)
+	if span <= 0 {
+		time.Sleep(o.delayMin)
+		return
+	}
+	time.Sleep(o.delayMin + time.Duration(rand.Int64N(span+1)))
+}
+
 // A1Server is the reference implementation of candidate shape A1: a unary
 // SubmitPlayer per player plus a client-streaming SyncPool through which
 // Bricks pushes pool updates immediately on acceptance. The server decides
@@ -49,17 +95,19 @@ type A1Server struct {
 	externalv1.UnimplementedExternalMatchmakingA1ServiceServer
 	core *PoolMatchmaker
 	pool poolTracker
+	opts serverOptions
 }
 
 // NewA1Server creates an A1 reference server with a decision core sized to
 // matchSize.
-func NewA1Server(matchSize int) *A1Server {
-	return &A1Server{core: NewPoolMatchmaker(matchSize)}
+func NewA1Server(matchSize int, opts ...ServerOption) *A1Server {
+	return &A1Server{core: NewPoolMatchmaker(matchSize), opts: resolveServerOptions(opts)}
 }
 
 // SubmitPlayer decides the submitted player against the last-synced pool
 // snapshot and returns the proposal immediately.
 func (s *A1Server) SubmitPlayer(_ context.Context, req *externalv1.SubmitPlayerRequest) (*externalv1.SubmitPlayerResponse, error) {
+	s.opts.wait() // external-service response latency, if configured
 	update, err := s.core.Decide(req.GetPlayer(), s.pool.snapshot())
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
@@ -90,17 +138,19 @@ func (s *A1Server) SyncPool(stream grpc.ClientStreamingServer[externalv1.SyncPoo
 type A2Server struct {
 	externalv1.UnimplementedExternalMatchmakingA2ServiceServer
 	core *PoolMatchmaker
+	opts serverOptions
 }
 
 // NewA2Server creates an A2 reference server with a decision core sized to
 // matchSize.
-func NewA2Server(matchSize int) *A2Server {
-	return &A2Server{core: NewPoolMatchmaker(matchSize)}
+func NewA2Server(matchSize int, opts ...ServerOption) *A2Server {
+	return &A2Server{core: NewPoolMatchmaker(matchSize), opts: resolveServerOptions(opts)}
 }
 
 // SubmitPlayerWithPool decides the submitted player against the pool snapshot
 // carried on the request and returns the proposal immediately.
 func (s *A2Server) SubmitPlayerWithPool(_ context.Context, req *externalv1.SubmitPlayerWithPoolRequest) (*externalv1.SubmitPlayerWithPoolResponse, error) {
+	s.opts.wait() // external-service response latency, if configured
 	update, err := s.core.Decide(req.GetPlayer(), req.GetPool())
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
@@ -116,17 +166,19 @@ func (s *A2Server) SubmitPlayerWithPool(_ context.Context, req *externalv1.Submi
 type BServer struct {
 	externalv1.UnimplementedExternalMatchmakingBServiceServer
 	core *PoolMatchmaker
+	opts serverOptions
 }
 
 // NewBServer creates a B reference server with a decision core sized to
 // matchSize.
-func NewBServer(matchSize int) *BServer {
-	return &BServer{core: NewPoolMatchmaker(matchSize)}
+func NewBServer(matchSize int, opts ...ServerOption) *BServer {
+	return &BServer{core: NewPoolMatchmaker(matchSize), opts: resolveServerOptions(opts)}
 }
 
 // SubmitBatch decides every player in the batch against the pool snapshot
 // and returns the proposals in submission order.
 func (s *BServer) SubmitBatch(_ context.Context, req *externalv1.SubmitBatchRequest) (*externalv1.SubmitBatchResponse, error) {
+	s.opts.wait() // one service-latency hit covers the whole batch
 	updates := make([]*externalv1.ProposedMatchUpdate, 0, len(req.GetPlayers()))
 	for _, player := range req.GetPlayers() {
 		update, err := s.core.Decide(player, req.GetPool())
@@ -147,12 +199,13 @@ type CServer struct {
 	externalv1.UnimplementedExternalMatchmakingCServiceServer
 	core *PoolMatchmaker
 	pool poolTracker
+	opts serverOptions
 }
 
 // NewCServer creates a C reference server with a decision core sized to
 // matchSize.
-func NewCServer(matchSize int) *CServer {
-	return &CServer{core: NewPoolMatchmaker(matchSize)}
+func NewCServer(matchSize int, opts ...ServerOption) *CServer {
+	return &CServer{core: NewPoolMatchmaker(matchSize), opts: resolveServerOptions(opts)}
 }
 
 // Session multiplexes player submissions and pool updates over one
@@ -168,6 +221,7 @@ func (s *CServer) Session(stream grpc.BidiStreamingServer[externalv1.SessionRequ
 		}
 		switch msg := req.GetMessage().(type) {
 		case *externalv1.SessionRequest_Player:
+			s.opts.wait() // external-service response latency, if configured
 			update, err := s.core.Decide(msg.Player, s.pool.snapshot())
 			if err != nil {
 				return status.Error(codes.Internal, err.Error())
