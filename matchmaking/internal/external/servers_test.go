@@ -190,6 +190,59 @@ func TestCServer_SessionOverBufconn(t *testing.T) {
 	require.NoError(t, stream.CloseSend())
 }
 
+// TestCServer_SessionPipelinedSubmissions verifies the C pattern's
+// multiplexing contract: submissions pipeline on the shared session with no
+// lockstep, proposals are matched to players by identity (they may arrive in
+// any order), and the simulated decision latency lives in the demultiplexed
+// per-player handling — concurrent slow decisions do not serialize behind
+// each other.
+func TestCServer_SessionPipelinedSubmissions(t *testing.T) {
+	srv := grpc.NewServer()
+	c := NewCServer(2, WithRespondDelay(30*time.Millisecond, 40*time.Millisecond))
+	externalv1.RegisterExternalMatchmakingCServiceServer(srv, c)
+	conn := newBufconnConn(t, srv)
+	client := externalv1.NewExternalMatchmakingCServiceClient(conn)
+	ctx := testContext(t)
+
+	stream, err := client.Session(ctx)
+	require.NoError(t, err)
+
+	// Pipeline four submissions without waiting for any response: each one's
+	// placement decision takes its own random time in the configured range.
+	for _, id := range []string{"p1", "p2", "p3", "p4"} {
+		require.NoError(t, stream.Send(&externalv1.SessionRequest{
+			Message: &externalv1.SessionRequest_Player{Player: &externalv1.PlayerInfo{Id: id}},
+		}))
+	}
+
+	// Collect the proposals in arrival order and match them by player
+	// identity: concurrent decisions may come back in any order.
+	byID := make(map[string]*externalv1.SessionResponse)
+	start := time.Now()
+	for i := 0; i < 4; i++ {
+		resp, err := stream.Recv()
+		require.NoError(t, err)
+		require.Len(t, resp.GetUpdate().GetPlacements(), 1)
+		byID[resp.GetUpdate().GetPlacements()[0].GetPlayerId()] = resp
+	}
+	elapsed := time.Since(start)
+
+	for _, id := range []string{"p1", "p2", "p3", "p4"} {
+		resp, ok := byID[id]
+		require.True(t, ok, "player %s must receive a proposal", id)
+		assert.Equal(t, id, resp.GetUpdate().GetPlacements()[0].GetPlayerId())
+	}
+
+	// The four delayed decisions run concurrently inside their demultiplexed
+	// handlers: the session answers them in about one service delay, not four
+	// serialized ones (under the old sequential loop this would take
+	// 120-160ms; 90ms separates the two regimes with margin).
+	assert.Less(t, elapsed, 90*time.Millisecond,
+		"pipelined submissions must not serialize behind the decision latency")
+
+	require.NoError(t, stream.CloseSend())
+}
+
 // TestServer_RespondDelay verifies the WithRespondDelay option: a configured
 // range holds each response for at least the lower bound, an absent option
 // keeps responses prompt, and for B one delay covers the whole batch.

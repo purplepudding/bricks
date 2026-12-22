@@ -193,8 +193,11 @@ func (s *BServer) SubmitBatch(_ context.Context, req *externalv1.SubmitBatchRequ
 // CServer is the reference implementation of candidate shape C: a
 // bidirectional session. One long-lived stream multiplexes player
 // submissions and pool updates; the server returns each proposal the instant
-// its decision is made. Requests are processed in stream order, so a pool
-// update always lands before the players submitted after it.
+// its decision is made. Pool updates are applied in stream order — a pool
+// update always lands before the players submitted after it — while player
+// decisions run concurrently: one player's decision time (including the
+// simulated service latency) must not block the session. Proposals carry the
+// player they seat, so they may come back in any order.
 type CServer struct {
 	externalv1.UnimplementedExternalMatchmakingCServiceServer
 	core *PoolMatchmaker
@@ -209,28 +212,95 @@ func NewCServer(matchSize int, opts ...ServerOption) *CServer {
 }
 
 // Session multiplexes player submissions and pool updates over one
-// bidirectional stream, answering each player with its proposal.
+// bidirectional stream, answering each player with its proposal. Received
+// requests are read on the session goroutine: pool updates are applied
+// inline (a fast push path with no decision to delay), and each player
+// submission is handed to a decision goroutine that simulates the service's
+// decision time before proposing a placement. A single sender goroutine owns
+// the stream's send direction, so out-of-order decisions are answered without
+// racing stream.Send.
 func (s *CServer) Session(stream grpc.BidiStreamingServer[externalv1.SessionRequest, externalv1.SessionResponse]) error {
-	for {
-		req, err := stream.Recv()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		switch msg := req.GetMessage().(type) {
-		case *externalv1.SessionRequest_Player:
-			s.opts.wait() // external-service response latency, if configured
-			update, err := s.core.Decide(msg.Player, s.pool.snapshot())
+	// done is closed when the session ends: in-flight decisions and the
+	// sender goroutine abandon their work instead of leaking.
+	done := make(chan struct{})
+	defer close(done)
+
+	// reqs carries received requests to the dispatch loop; recvErr reports
+	// the stream's terminal error (io.EOF on a clean client half-close).
+	reqs := make(chan *externalv1.SessionRequest, 64)
+	recvErr := make(chan error, 1)
+	go func() {
+		defer close(reqs)
+		for {
+			req, err := stream.Recv()
 			if err != nil {
-				return status.Error(codes.Internal, err.Error())
+				recvErr <- err
+				return
 			}
-			if err := stream.Send(&externalv1.SessionResponse{Update: update}); err != nil {
+			reqs <- req
+		}
+	}()
+
+	// One sender owns stream.Send: concurrent decisions complete out of
+	// order and the stream requires a single writer.
+	responses := make(chan *externalv1.SessionResponse, 64)
+	sendErr := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case resp := <-responses:
+				if err := stream.Send(resp); err != nil {
+					sendErr <- err
+					return
+				}
+			}
+		}
+	}()
+
+	for {
+		select {
+		case req, ok := <-reqs:
+			if !ok {
+				err := <-recvErr
+				if err == io.EOF {
+					return nil
+				}
 				return err
 			}
-		case *externalv1.SessionRequest_Pool:
-			s.pool.apply(msg.Pool)
+			switch msg := req.GetMessage().(type) {
+			case *externalv1.SessionRequest_Pool:
+				// Pool updates land in stream order, before the players
+				// submitted after them. No delay: the sync path has no
+				// decision to make.
+				s.pool.apply(msg.Pool)
+			case *externalv1.SessionRequest_Player:
+				// Decide off the session goroutine: the simulated service
+				// latency (how long this placement takes to determine) and
+				// the decision run concurrently with every other submission.
+				go func(player *externalv1.PlayerInfo) {
+					s.opts.wait() // external-service decision latency, if configured
+					update, err := s.core.Decide(player, s.pool.snapshot())
+					if err != nil {
+						// The shared core never fails; a decision error
+						// ends the session and abandons in-flight
+						// submissions (as the sequential implementation
+						// returned the error).
+						select {
+						case sendErr <- err:
+						case <-done:
+						}
+						return
+					}
+					select {
+					case responses <- &externalv1.SessionResponse{Update: update}:
+					case <-done:
+					}
+				}(msg.Player)
+			}
+		case err := <-sendErr:
+			return err
 		}
 	}
 }

@@ -265,30 +265,55 @@ func (d *bDecider) Requests() int64 { return d.requests.Load() }
 func (d *bDecider) Bytes() int64    { return d.bytes.Load() }
 
 // cDecider adapts the C wire shape (bidi session) to the per-player seam over
-// one long-lived session stream: pool updates are multiplexed onto the stream
-// whenever the worker's pool has advanced, and each player submission is
-// answered on the same stream. The mutex serializes submission/response
-// pairs so responses stay matched to players.
-//
-// Known limitation (to remove): the lockstep mutex defeats the pattern's
-// design intent. C is meant to multiplex without client-side locking — the
-// worker's guardrail is the safety net that rejects unacceptable matches —
-// so submissions should pipeline and responses should be matched by player
-// identity (the update carries placements), not by a per-pair lock. Until
-// that is done, C's measured throughput is capped at one decision per
-// session round-trip and its latency numbers are not representative of the
-// pattern.
+// one long-lived session stream. Submissions pipeline with no client-side
+// locking — the pattern's design intent: each Decide registers a waiter keyed
+// by player identity and queues its submission, a sender goroutine owns the
+// stream's send direction (gRPC streams require a single sender), and a
+// receiver goroutine demultiplexes proposals by player identity (the update
+// carries the placements it seats), so responses may arrive in any order and
+// one slow decision never blocks the session. Stale or colliding proposals
+// are not prevented here: they flow to the worker's guardrail, the safety net
+// that rejects them and re-matches the players.
 type cDecider struct {
 	stream grpc.BidiStreamingClient[externalv1.SessionRequest, externalv1.SessionResponse]
 
-	// mu serializes send/recv pairs on the shared session — a benchmark
-	// artifact to remove: the pattern is designed to multiplex without
-	// client-side locking (the guardrail rejects unacceptable matches).
-	mu   sync.Mutex
-	sent uint64 // highest pool version sent on the session
+	// sendCh queues submissions for the sender goroutine.
+	sendCh chan cSubmission
+
+	// waiters routes each player's decision result to its Decide call by
+	// player identity. A sync.Map, not a lock: nothing serializes the
+	// submissions.
+	waiters sync.Map // player id -> chan cResult
+
+	// killOnce publishes the stream's death exactly once; deadErr is written
+	// inside the Once before the close, and Decide reads it only after
+	// observing the closed channel (the close carries the happens-before).
+	killOnce   sync.Once
+	streamDead chan struct{}
+	deadErr    error
+
+	// sent is the highest pool version pushed on the session. Owned by the
+	// sender goroutine — the single writer needs no lock.
+	sent uint64
 
 	requests atomic.Int64
 	bytes    atomic.Int64
+}
+
+// cSubmission is one queued player submission: the player to decide, a pool
+// snapshot to piggyback ahead of it (nil when nothing newer was pushed), and
+// the channel its decision result arrives on.
+type cSubmission struct {
+	player *externalv1.PlayerInfo
+	pool   *externalv1.MatchPool
+	ch     chan cResult
+}
+
+// cResult carries one decision outcome: the proposed update, or the error
+// that prevented one.
+type cResult struct {
+	update *externalv1.ProposedMatchUpdate
+	err    error
 }
 
 func NewCDecider(ctx context.Context, client externalv1.ExternalMatchmakingCServiceClient) (*cDecider, error) {
@@ -296,41 +321,123 @@ func NewCDecider(ctx context.Context, client externalv1.ExternalMatchmakingCServ
 	if err != nil {
 		return nil, err
 	}
-	return &cDecider{stream: stream}, nil
+	d := &cDecider{
+		stream:     stream,
+		sendCh:     make(chan cSubmission, 256),
+		streamDead: make(chan struct{}),
+	}
+	go d.sendLoop()
+	go d.recvLoop()
+	return d, nil
 }
 
+// Decide queues the player's submission on the shared session and waits for
+// the proposal the receiver demultiplexes to it. The caller's context bounds
+// the wait; if the stream breaks, the decision fails with the stream's error
+// (the worker's guardrail/retry semantics cover the failure).
 func (d *cDecider) Decide(ctx context.Context, player core.Player, pool *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	// Register the waiter before queueing: the receiver routes by player
+	// identity, so a proposal can arrive the instant it is sent, in any
+	// order relative to other players' proposals.
+	ch := make(chan cResult, 1)
+	d.waiters.Store(player.ID, ch)
 
-	// Piggyback a pool update when the worker's pool has advanced.
-	if pool.GetVersion() > d.sent {
-		poolReq := &externalv1.SessionRequest{
-			Message: &externalv1.SessionRequest_Pool{Pool: pool},
+	select {
+	case d.sendCh <- cSubmission{player: playerInfo(player), pool: pool, ch: ch}:
+	case <-d.streamDead:
+		d.waiters.Delete(player.ID)
+		return nil, d.deadErr
+	case <-ctx.Done():
+		d.waiters.Delete(player.ID)
+		return nil, ctx.Err()
+	}
+
+	select {
+	case res := <-ch:
+		return res.update, res.err
+	case <-d.streamDead:
+		// The stream broke with the decision in flight: a proposal that
+		// already landed wins; otherwise the decision failed.
+		select {
+		case res := <-ch:
+			return res.update, res.err
+		default:
+			d.waiters.Delete(player.ID)
+			return nil, d.deadErr
 		}
-		if err := d.stream.Send(poolReq); err != nil {
-			return nil, err
+	case <-ctx.Done():
+		d.waiters.Delete(player.ID)
+		return nil, ctx.Err()
+	}
+}
+
+// sendLoop owns the stream's send direction: it piggybacks a pool update when
+// a submission carries a newer snapshot than the last one pushed, then sends
+// the player. Pool pushes stay monotonic without a lock because this goroutine
+// is the only reader and writer of sent.
+func (d *cDecider) sendLoop() {
+	for {
+		sub := <-d.sendCh
+		if sub.pool != nil && sub.pool.GetVersion() > d.sent {
+			poolReq := &externalv1.SessionRequest{
+				Message: &externalv1.SessionRequest_Pool{Pool: sub.pool},
+			}
+			if err := d.stream.Send(poolReq); err != nil {
+				d.killStream(err)
+				return
+			}
+			d.sent = sub.pool.GetVersion()
+			d.requests.Add(1)
+			d.bytes.Add(int64(proto.Size(poolReq)))
 		}
-		d.sent = pool.GetVersion()
+		playerReq := &externalv1.SessionRequest{
+			Message: &externalv1.SessionRequest_Player{Player: sub.player},
+		}
+		if err := d.stream.Send(playerReq); err != nil {
+			d.killStream(err)
+			return
+		}
 		d.requests.Add(1)
-		d.bytes.Add(int64(proto.Size(poolReq)))
+		d.bytes.Add(int64(proto.Size(playerReq)))
 	}
+}
 
-	playerReq := &externalv1.SessionRequest{
-		Message: &externalv1.SessionRequest_Player{Player: playerInfo(player)},
+// recvLoop owns the stream's receive direction: it counts response traffic
+// and routes each proposal to the waiter registered for the player it seats.
+// An unreadable stream publishes its death so every in-flight decision fails
+// instead of hanging.
+func (d *cDecider) recvLoop() {
+	for {
+		resp, err := d.stream.Recv()
+		if err != nil {
+			d.killStream(err)
+			return
+		}
+		d.bytes.Add(int64(proto.Size(resp)))
+		// Demultiplex by player identity: the proposal carries the player it
+		// seats, so responses need not arrive in submission order.
+		var id string
+		if update := resp.GetUpdate(); update != nil && len(update.GetPlacements()) > 0 {
+			id = update.GetPlacements()[0].GetPlayerId()
+		}
+		if v, ok := d.waiters.LoadAndDelete(id); ok {
+			if ch, ok := v.(chan cResult); ok {
+				// Buffered by one: delivery never blocks, even if the waiter
+				// has already given up (its context expired).
+				ch <- cResult{update: resp.GetUpdate()}
+			}
+		}
 	}
-	if err := d.stream.Send(playerReq); err != nil {
-		return nil, err
-	}
-	d.requests.Add(1)
-	d.bytes.Add(int64(proto.Size(playerReq)))
+}
 
-	resp, err := d.stream.Recv()
-	if err != nil {
-		return nil, err
-	}
-	d.bytes.Add(int64(proto.Size(resp)))
-	return resp.GetUpdate(), nil
+// killStream publishes the stream's death exactly once. deadErr is written
+// inside the Once before the close; readers observe the closed channel first,
+// so the close carries the happens-before edge.
+func (d *cDecider) killStream(err error) {
+	d.killOnce.Do(func() {
+		d.deadErr = err
+		close(d.streamDead)
+	})
 }
 
 func (d *cDecider) Requests() int64 { return d.requests.Load() }
