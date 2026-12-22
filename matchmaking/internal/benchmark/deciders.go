@@ -269,10 +269,21 @@ func (d *bDecider) Bytes() int64    { return d.bytes.Load() }
 // whenever the worker's pool has advanced, and each player submission is
 // answered on the same stream. The mutex serializes submission/response
 // pairs so responses stay matched to players.
+//
+// Known limitation (to remove): the lockstep mutex defeats the pattern's
+// design intent. C is meant to multiplex without client-side locking — the
+// worker's guardrail is the safety net that rejects unacceptable matches —
+// so submissions should pipeline and responses should be matched by player
+// identity (the update carries placements), not by a per-pair lock. Until
+// that is done, C's measured throughput is capped at one decision per
+// session round-trip and its latency numbers are not representative of the
+// pattern.
 type cDecider struct {
 	stream grpc.BidiStreamingClient[externalv1.SessionRequest, externalv1.SessionResponse]
 
-	// mu serializes send/recv pairs on the shared session.
+	// mu serializes send/recv pairs on the shared session — a benchmark
+	// artifact to remove: the pattern is designed to multiplex without
+	// client-side locking (the guardrail rejects unacceptable matches).
 	mu   sync.Mutex
 	sent uint64 // highest pool version sent on the session
 

@@ -32,4 +32,5 @@
 
 - Winner selection happens after the benchmark results are recorded; it is not part of this change.
 - Winner integration (pruning the proto tree to the winning shape, production decider wiring, external-service config/deploy) is a follow-up OpenSpec change.
+- Remove the C adapter's lockstep mutex before winner integration: the bidi pattern is designed to multiplex submissions without client-side locking — the guardrail is the safety net that rejects unacceptable matches. Pipeline on the shared session, match responses by player identity (the update carries placements), and re-measure C under service latency (benchmark-results.md, Profile 4).
 - Archive this change once the results are reviewed and the follow-up change is proposed.
