@@ -82,6 +82,20 @@ Metrics: players matched/sec; enqueue→MatchFound latency p50/p95/p99; requests
 
 A new `api/pkg/pb/bricks/external/v1/gen.go` adds a mockgen line for the external server interface (mirroring `bricks/v1/gen.go`), so the fake external service in tests and the harness is contract-checked. `mage gen` picks it up automatically.
 
+### D9: Fleet pattern — N independent instances, one shared pool
+
+The fleet pattern simulates real-world external matchmaking: `-fleet-instances` (default 3) independent matchmaker instances — each a real worker + A2 service replica (`external.NewA2Server` + `benchmark.NewA2Decider`, reusing the `WithRespondDelay` knob to widen the stale window) — each with its own decision core and possibly-stale pool view, pulling from **one shared player queue** and arbitrating seat claims through **one common match pool** (`worker.SharedMatchPool`). The pool is the arbitration point and source of truth: `TryMerge` applies capacity + seats atomically with dedupe and publishes only on grow; the per-instance views are caches that may be stale.
+
+Key properties:
+
+- **Match ids are uuids** in `poolMatchmaker`, so identifiers never collide across instances and the common pool is the match-id namespace owner.
+- **Completed matches stay in the pool**, so stale proposals see them full. A seat overrun surfaces as a `capacity` rejection under the guardrail's existing reason set; the `collision` reason stays reserved for in-flight player claims.
+- **The loser requeues with existing retry semantics**: pool rejections run the same `prepareRejectionLocked` path as guardrail rejections (re-enqueue preserving `CreatedAt`, per-worker cap `defaultMaxRetries = 3`, then drop as timed out). Each instance has its own cap, so a losing player can be re-enqueued once per instance before dropping — at-least-once across the fleet.
+- **Convergence rule** (`poolMatchmaker`): for a known match, adopt the pool roster when the pool holds more players than the local registry (seatings by other instances).
+- **Worker integration is opt-in**: variadic `WithSharedPool(pool)`. In pool mode `validateProposalLocked` skips the private capacity check (delegated to `TryMerge`) and bypasses the private `openMatches` registry; private-registry mode behavior is unchanged.
+
+This supersedes D7's `match_size` 2 default: `-match-size` (default 12) applies to all patterns, and fleet runs use player counts divisible by it so a structural remainder doesn't mask the collision signal. The harness reports per-player time-to-match (min/mean/max) alongside the aggregate p50/p95/p99.
+
 ## Risks / Trade-offs
 
 - [A1 pool staleness inflates rejection rate] → version field enables resync; guardrail counts rejection reasons so the benchmark quantifies the tax.

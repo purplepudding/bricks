@@ -31,5 +31,5 @@
 ## Workflow follow-up
 
 - Winner selection happens after the benchmark results are recorded; it is not part of this change.
-- Winner integration (pruning the proto tree to the winning shape, production decider wiring, external-service config/deploy) is a follow-up OpenSpec change.
+- Winner integration (pruning the proto tree to the winning shape, production decider wiring, external-service config/deploy) is a follow-up OpenSpec change. Fleet-scale validation of the winner (Profile 5's shared-pool arbitration at fleet scale) belongs to that follow-up if the fleet pattern is kept.
 - Archive this change once the results are reviewed and the follow-up change is proposed.

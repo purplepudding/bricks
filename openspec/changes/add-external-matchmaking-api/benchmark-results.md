@@ -243,6 +243,93 @@ variance.
 - Same loaded-host caveat as Profile 3 (local LLM engine consuming ~13 of
   32 cores); comparisons are same-host.
 
+## Profile 5 — fleet: 3 independent matchmaker instances, one shared pool
+
+The profiles so far run one worker against one external service. The fleet
+pattern simulates real-world external matchmaking: **3 independent
+matchmaker instances** — each a real worker + A2 service replica with its
+own decision core (and possibly-stale pool view) — pulling from **one shared
+player queue** and arbitrating seat claims through **one common match pool**
+(`SharedMatchPool`, the source of truth; completed matches stay visible so
+stale proposals can see they are full). Match ids are uuids, so identifiers
+never collide across instances.
+
+The guardrail's capacity rejections fire **naturally** here — no synthetic
+fallible proposals: when instances X and Y both propose to fill the last
+seat of a match, the pool seats the first and rejects the second (seat
+already claimed), and the loser's player is returned to the queue under the
+existing retry semantics (re-enqueue preserving `CreatedAt`, per-worker cap
+`defaultMaxRetries = 3`, then dropped as timed out). Seat collisions count
+under the existing `capacity` reason; `collision` stays reserved for
+in-flight player claims.
+
+Load: 480 players @ 1,200/sec, match_size 12 (divisible — no structural
+remainder), 3 instances, 30s run timeout. A 24-player smoke (one match per
+instance) matched 24/24 on every pattern including Fleet, zero rejections.
+Commands: control `-players 480 -match-size 12 -rate 1200 -concurrency 16
+-run-timeout 30s`; the delay run adds `-concurrency 64 -delay-min 50ms
+-delay-max 150ms` (64 per instance = 192 aggregate in-flight, the Profile 4
+Little's-law equivalent split across the fleet).
+
+### Control — no delay (concurrency 16/instance)
+
+| Pattern | Matched | Matched/sec | Wall | p50 | p95 | p99 | Req/player | Bytes/player | Rejections | TTM min/mean/max |
+|---------|---------|-------------|------|-----|-----|-----|------------|--------------|------------|------------------|
+| A1 | 480/480 | 833.3 | 576ms | 7.20ms | 13.46ms | 13.92ms | 1.98 | 357 | 0 | 218µs / 7.01ms / 14.08ms |
+| A2 | 480/480 | 850.6 | 564ms | 7.04ms | 13.11ms | 13.55ms | 1.00 | 363 | 0 | 233µs / 6.80ms / 13.84ms |
+| B  | 480/480 | 874.2 | 549ms | 9.40ms | 17.16ms | 18.27ms | 0.12 | 119 | 0 | 364µs / 9.25ms / 18.73ms |
+| C  | 480/480 | 851.8 | 564ms | 6.88ms | 12.92ms | 13.48ms | 2.00 | 363 | 0 | 137µs / 6.66ms / 13.69ms |
+| Fleet | 480/480 | 928.8 | 517ms | 7.17ms | 21.57ms | 37.24ms | 1.05 | 11,425 | capacity=25 (0.05) | 446µs / 8.12ms / 40.05ms |
+
+### Delay (50–150ms) @ concurrency 64/instance — collisions become the headline
+
+| Pattern | Matched | Matched/sec | Wall | p50 | p95 | p99 | Req/player | Bytes/player | Rejections | TTM min/mean/max |
+|---------|---------|-------------|------|-----|-----|-----|------------|--------------|------------|------------------|
+| A1 | 480/480 | 539.2 | 890ms | 197.2ms | 314.3ms | 353.2ms | 1.62 | 259 | 0 | 67.5ms / 202.3ms / 370.8ms |
+| A2 | 480/480 | 542.7 | 884ms | 193.3ms | 306.3ms | 345.1ms | 1.00 | 326 | 0 | 65.9ms / 193.4ms / 363.3ms |
+| B  | 480/480 | 603.3 | 796ms | 192.4ms | 285.6ms | 301.3ms | 0.12 | 123 | 0 | 56.4ms / 187.4ms / 305.8ms |
+| C  | 480/480 | 559.8 | 857ms | 181.6ms | 290.9ms | 330.0ms | 1.64 | 267 | 0 | 55.4ms / 183.4ms / 349.5ms |
+| Fleet | 468/480 (97.5%) | 15.6 | 30.0s (timeout) | 148.1ms | 403.3ms | 617.3ms | 1.76 | 14,245 | capacity=370 (0.77) | 52.1ms / 186.3ms / 728.0ms |
+
+### Observations
+
+- **The control already fires collisions.** With no delay at all, the 3
+  instances racing for the last seat of a match produced 25 capacity
+  rejections (rate 0.05) — consistent with ~25 players needing one retry
+  each (req/player 1.05) — and every one of them still matched. Fleet
+  throughput (928.8/s) beat every single-instance pattern: 3 decision cores
+  working the same queue in parallel.
+- **Delay turns collisions into the headline.** With the 50–150ms stale
+  window, 370 capacity rejections (rate 0.77). 3 players exhausted the
+  per-worker retry cap and were dropped as timed out (`proposal retry cap
+  exhausted ... reason=capacity attempts=3`); the remaining 9 could not
+  complete a 12-seat match, so the run ended at 468/480 (39 full matches)
+  with 12 unmatched — 3 dropped + 9 stranded — after burning the full 30s
+  run timeout.
+- **Fleet's delay-run matched/sec (15.6) is not a throughput measurement**
+  — it is 468 players over the full timeout window. The single-instance
+  patterns finished in under 1s; the fleet's wall time is dominated by the
+  stranded remainder waiting out the timeout.
+- **Tail latency is the price of arbitration.** Fleet p95/p99 (21.6ms /
+  37.2ms in the control) sit above A1/A2/C because capacity losers requeue
+  and retry; the retry cap bounds it. TTM max (40ms control / 728ms delay)
+  includes those requeue rounds.
+- **Bytes/player is the pool-as-truth price.** Fleet carries 11–14KB per
+  player: the shared pool retains completed matches (so stale proposals can
+  see them full) and every proposal ships a pool snapshot. Single patterns
+  ship 0.1–0.4KB.
+
+### Caveats
+
+- Player counts should divide evenly by match_size; a structural remainder
+  (e.g. the default 400 @ 12 → 4 stranded) waits out the full run timeout
+  and inflates wall time.
+- Per-worker retry caps mean a losing player can be re-enqueued once per
+  instance before dropping — at-least-once across the fleet. Exact
+  collision counts vary run to run; the numbers above are one run each.
+- Same loaded-host caveat as Profiles 3–4 (~21 of 32 cores busy);
+  comparisons are same-host.
+
 ## Qualitative implementer-burden scores (task 4.3)
 
 Reference-implementation size (code lines, doc comments excluded, from
