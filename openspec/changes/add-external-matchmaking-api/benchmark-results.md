@@ -378,7 +378,9 @@ Load: 480 players @ 1,200/s, match_size 12, fleet ×3, 30s timeout for 6a/6b
 to measure the concurrency-bound regime. Little's law: in-flight demand =
 rate × mean service time (~100ms with the 50–150ms delay); cap = 3 ×
 concurrency. Commands: `6a` control (c16, no delay); `6b` delay (c64); `6c`
-delay (c256); `6d` 2,400 @ 7,200/s with delay at c64 and c256.
+delay (c256); `6d` 2,400 @ 7,200/s with delay at c64 and c256; `6e` the
+480-player load with the delay scaled 4× (200–600ms) and 8× (400–1200ms),
+at c64 and (4× only) c256.
 
 ### 6a control — no delay (concurrency 16/instance)
 
@@ -436,6 +438,69 @@ stranded 3–25, A1 pool lag avg 1.89 / max 35). Every accounting identity
 closes: c64 A2 2376+11+13, B 2388+4+8; c256 A2 2388+3+9, B 2364+25+11 =
 2400.
 
+### 6e — delay scaling: does the A1/C lead widen with more delay?
+
+Profile 6's delay runs put A1 and C ahead of A2 and B (6b: 656.5/633.0 vs
+440.3/472.4 matched/sec). Is that a transport-speed advantage or a
+**stale-window** advantage — and does more delay widen it? Mechanism first:
+A1's pool-sync stream and C's session-multiplexed pool updates are push/apply
+paths that sit *outside* the `-delay` knob, so the service decides against a
+view that is fresh at decision time. A2 and B carry the pool *inside* the
+(delayed) request: by the time the response returns and the decision applies,
+their snapshot is as stale as the delay window. In a fleet, staleness converts
+into seat races (6b: A2/B reject at 0.66–0.70 vs A1/C at 0.11–0.12) and every
+loser pays the full delay again on retry — so churn compounds with D. Profile
+4 is the control case: single-worker, no seat races, all four patterns equal
+under the same delay, zero rejections everywhere.
+
+Runs: 480 @ 1,200/s, match_size 12, fleet ×3. 4× delay (200–600ms, mean
+400ms) at c64 and c256; 8× delay (400–1200ms, mean 800ms) at c64. At c64 the
+cap binds at both scales (in-flight demand ≈ rate × mean delay ≈ 480/960 »
+192); at c256-4× it does not (480 « 768), isolating the staleness effect from
+cap contention. The table is the matched/sec lead ratio against rejection
+rates:
+
+| Delay (mean) | Regime | A1/A2 | C/B | A2/B rejection rate | A1/C rejection rate |
+|---|---|---|---|---|---|
+| 100ms (6b) | c64, cap inert | 1.49× | 1.34× | 0.66–0.70 | 0.11–0.12 |
+| 400ms (6e-1) | c64, cap binds | 1.77× | 1.81× | 0.59–0.67 | 0.28–0.29 |
+| 400ms (6e-2) | c256, cap inert | 2.62× | 2.79× | 0.69–0.70 | 0.03–0.06 |
+| 800ms (6e-3) | c64, cap binds | 2.07× | 1.95× | 0.56–0.70 | 0.27–0.31 |
+
+- **The lead widens — from ~1.3–1.5× to ~1.8–2.8×.** The cleanest read is
+  6e-2 (cap inert, pure staleness): A1/C collisions fall to 0.03–0.06 while
+  A2/B stay pinned at ~0.70 — a 12–24× gap. Two channels drive it: the
+  staleness gap grows with D (A2/B's snapshot is D-old at decision time;
+  A1/C's stays fresh at any D), and retry cost scales with D (each collision
+  pays the full delay again — A2/B wall time doubles at 4×, 3.2s vs A1/C's
+  1.8s, and p99 diverges from 2.2s vs 1.5s to 5.4s vs 3.2s at 8×).
+- **The collision *rate* saturates; the lead keeps widening anyway.** A2/B's
+  rejection rate plateaus at 0.56–0.70 across every delay scale — once
+  staleness ≫ match-fill timescale, every contested proposal collides and
+  there is no further room to grow. The widening past saturation comes from
+  retry cost and completion, not the rate.
+- **Completion is the third channel.** At 4×, A2/B lose 3–4 players to the
+  retry cap (attempts exhausted) while A1/C lose zero; at 8×, A2 loses 2.
+  A2/B players cannot survive the churn; A1/C barely collide in the first
+  place. Accounting closes on every 6e run (e.g. 6e-2: A2 468+9+3, B
+  468+8+4, A1 468+12, C 456+24 = 480).
+- **The cap-binding regime shifts what "lead" means.** At c64 + 8× delay every
+  pattern is dequeue-bound, so the matched/sec ratio compresses (2.07× vs
+  2.62× cap-inert) — the lead migrates to tail latency and drops. And p50 is
+  delay-dominated for everyone (all patterns pay the ~400–800ms mean), so
+  the gap is always clearest in p99 / collisions / throughput, least in p50.
+
+**Caveat — the widening is partly a property of the delay model, and this
+matters more as D grows.** The benchmark excludes pool sync from the delay at
+*any* D, so A1/C's view stays fresh no matter how large D gets while A2/B's
+staleness grows linearly. Under an "everything is slow" reality (sync applies
+slowly too), A1/C's view would also be D-old and the lead would shrink —
+possibly vanish. "More delay → bigger lead" holds within this model;
+extrapolating to production is conditional on the slowness sitting in decision
+processing, not the whole path. Plus the standing caveats: one run each,
+loaded host, and A1/C rejection counts are noisy between runs (56 at 6c vs 14
+at 6e-2).
+
 ### Observations
 
 - **The fleet core fires capacity rejections under every interface, control
@@ -475,6 +540,17 @@ closes: c64 A2 2376+11+13, B 2388+4+8; c256 A2 2388+3+9, B 2364+25+11 =
   completed match, so under backlog the open-match set (and every snapshot)
   grows. B stays ~2.9–11.9KB (batch amortization). This is the pool-as-truth
   price measured at scale, consistent with Profile 5's 11–14KB.
+- **A1/C's lead is a stale-window advantage, not transport speed — and it is
+  conditional.** Under fleet + delay, A1/C decide against fresh pool views
+  (sync path outside the delay) and collide 6–24× less than request-carried
+  A2/B; retries then pay the full delay again, so churn compounds (6e: the
+  lead roughly doubles from 1× to 4× delay). But it is throughput/latency
+  only — B still wins on bytes and requests — it is conditional on the delay
+  model (a slow-*everything* service shrinks it), and it is paid for in
+  implementer burden (A2 < B < A1 < C) and failure-mode cost (C's single
+  session fails every in-flight submission on a break; A1's stream heals on
+  the next snapshot). For winner selection, weigh it as: A1/C win latency
+  under realistic decision-latency; B/A2 win cost and simplicity.
 
 ### Caveats
 
@@ -482,7 +558,9 @@ closes: c64 A2 2376+11+13, B 2388+4+8; c256 A2 2388+3+9, B 2364+25+11 =
   are same-host. Exact collision/stranded/drop counts vary run to run; each
   table is one run.
 - The delay simulates submission-response latency only; pool sync channels
-  are excluded by design.
+  are excluded by design. That flatters A1/C, and increasingly so as D grows
+  (6e): under an "everything is slow" service their views would also go stale
+  and the lead would shrink.
 - Player counts divide evenly by match_size 12; a structural remainder strands
   (now cheaply — quiescence ends the run instead of burning the timeout).
 - `bufconn`, single process; the winner-integration change revalidates over
