@@ -1,15 +1,16 @@
-// Command external-benchmark runs the external-matchmaking wire-pattern
-// benchmark: for each candidate shape (A1, A2, B, C) it serves the reference
-// implementation in-process over bufconn, drives the real worker
-// (concurrent dispatcher + guardrail) with a fixed player count at a fixed
-// arrival rate, and prints the per-pattern metric set.
+// Command external-benchmark runs the external-matchmaking benchmark: every
+// wire pattern (A1, A2, B, C) runs under the fleet core (D9) — N independent
+// matchmaker instances (each a real worker + one reference-service replica
+// over bufconn, so each holds its own decision core and possibly-stale pool
+// view) pulling from one shared player queue and arbitrating seat claims
+// through one common match pool. A1, A2, B and C are the interface between
+// the core code and the external service; the benchmark measures the
+// interface under an identical core, not different matchmakers: all four
+// shapes share the same poolMatchmaker decision core.
 //
-// The benchmark measures the transport pattern, not different matchmakers:
-// all four shapes share the same poolMatchmaker decision core. The Fleet
-// pattern is the exception by design: N independent matchmaker instances
-// (each a real worker + reference-service replica) pull from one shared
-// player queue and arbitrate seat claims through one common match pool, so
-// stale-view collisions fire the guardrail's capacity rejection naturally.
+// Stale-view seat collisions fire the guardrail's capacity rejection
+// naturally: instances race for the last seat, the pool seats one and
+// returns the loser's player to the matchmaking queue.
 package main
 
 import (
@@ -34,14 +35,14 @@ func main() {
 		players      = flag.Int("players", 400, "total players submitted per pattern")
 		arrival      = flag.Duration("arrival", 2*time.Millisecond, "interval between player arrivals")
 		rate         = flag.Float64("rate", 0, "arrival rate in players/sec; overrides -arrival when > 0")
-		concurrency  = flag.Int("concurrency", 8, "in-flight decisions per pattern")
+		concurrency  = flag.Int("concurrency", 8, "in-flight decisions per matchmaker instance")
 		runTimeout   = flag.Duration("run-timeout", 60*time.Second, "cap for each pattern run")
 		batchSize    = flag.Int("batch-size", 8, "worker-side batch size for pattern B")
 		batchMaxWait = flag.Duration("batch-max-wait", 10*time.Millisecond, "worker-side batch deadline for pattern B")
 		delayMin     = flag.Duration("delay-min", 0, "lower bound of the simulated external-service response delay (with -delay-max; 0 disables)")
 		delayMax     = flag.Duration("delay-max", 0, "upper bound of the simulated external-service response delay; 0 disables the delay")
 		matchSize    = flag.Int("match-size", 12, "party size the worker's guardrail enforces")
-		fleetCount   = flag.Int("fleet-instances", 3, "number of independent matchmaker instances for pattern Fleet")
+		fleetCount   = flag.Int("fleet-instances", 3, "number of independent matchmaker instances (the fleet core) per pattern")
 	)
 	flag.Parse()
 
@@ -65,32 +66,21 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// The service-latency delay is a server-side knob; each pattern's run
-	// function threads it into the reference server it stands up.
+	// The service-latency delay is a server-side knob; each instance's
+	// reference server is stood up with it.
 	delayOpt := external.WithRespondDelay(*delayMin, *delayMax)
 
 	patterns := []struct {
-		name string
-		run  func(context.Context, benchmark.Config) (*benchmark.Result, error)
+		name    string
+		factory instanceFactory
 	}{
-		{"A1", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
-			return runA1(ctx, cfg, delayOpt)
-		}},
-		{"A2", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
-			return runA2(ctx, cfg, delayOpt)
-		}},
-		{"B", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
-			return runB(ctx, cfg, delayOpt)
-		}},
-		{"C", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
-			return runC(ctx, cfg, delayOpt)
-		}},
-		{"Fleet", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
-			return runFleet(ctx, cfg, delayOpt, *fleetCount)
-		}},
+		{"A1", a1Factory},
+		{"A2", a2Factory},
+		{"B", bFactory},
+		{"C", cFactory},
 	}
 
-	fmt.Printf("load profile: %d players @ %.0f players/sec (interval %s), match_size %d, concurrency %d, batch %d/%s, timeout %s, fleet %d instances",
+	fmt.Printf("load profile: %d players @ %.0f players/sec (interval %s), match_size %d, concurrency %d/instance, batch %d/%s, timeout %s, fleet %d instances",
 		cfg.Players, 1/cfg.Arrival.Seconds(), cfg.Arrival, cfg.MatchSize, cfg.Concurrency, cfg.BatchSize, cfg.MaxWait, cfg.RunTimeout, *fleetCount)
 	if *delayMax > 0 {
 		fmt.Printf(", service delay %s-%s", *delayMin, *delayMax)
@@ -98,13 +88,49 @@ func main() {
 	fmt.Printf("\n\n")
 
 	for _, p := range patterns {
-		result, err := p.run(ctx, cfg)
+		result, err := runPattern(ctx, cfg, delayOpt, *fleetCount, p.factory)
 		if err != nil {
 			slog.Error("pattern run failed", "pattern", p.name, "err", err)
 			os.Exit(1)
 		}
 		printResult(p.name, result)
 	}
+}
+
+// instanceFactory stands up one fleet instance of a wire pattern: its
+// reference service over bufconn, the worker-side decider adapter (the
+// interface between the core code and the external service), and the traffic
+// counters. The returned cleanup stops the server and closes the connection.
+type instanceFactory func(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (benchmark.FleetInstance, func(), error)
+
+// runPattern stands up the fleet core for one wire pattern: N independent
+// matchmaker instances — each the factory's decider adapter talking to its
+// own reference-service replica over bufconn — pulling from one shared player
+// queue and arbitrating seat claims through one common match pool
+// (benchmark.RunFleet).
+func runPattern(ctx context.Context, cfg benchmark.Config, delay external.ServerOption, count int, factory instanceFactory) (*benchmark.Result, error) {
+	var (
+		instances []benchmark.FleetInstance
+		cleanups  []func()
+	)
+	for i := 0; i < count; i++ {
+		inst, cleanup, err := factory(ctx, cfg, delay)
+		if err != nil {
+			for _, c := range cleanups {
+				c()
+			}
+			return nil, err
+		}
+		instances = append(instances, inst)
+		cleanups = append(cleanups, cleanup)
+	}
+	defer func() {
+		for _, c := range cleanups {
+			c()
+		}
+	}()
+
+	return benchmark.RunFleet(ctx, cfg, instances)
 }
 
 // serveBufconn starts srv over an in-process bufconn listener and returns a
@@ -125,98 +151,74 @@ func serveBufconn(ctx context.Context, srv *grpc.Server) (*grpc.ClientConn, erro
 	return conn, nil
 }
 
-func runA1(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
+// a1Factory stands up one A1 fleet instance: the A1 reference service and the
+// worker-side adapter (unary submissions + client-streaming pool sync).
+func a1Factory(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (benchmark.FleetInstance, func(), error) {
 	srv := grpc.NewServer()
 	externalv1.RegisterExternalMatchmakingA1ServiceServer(srv, external.NewA1Server(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
-		return nil, err
+		return benchmark.FleetInstance{}, nil, err
 	}
-	defer func() { _ = conn.Close(); srv.GracefulStop() }()
-
 	decider, err := benchmark.NewA1Decider(ctx, externalv1.NewExternalMatchmakingA1ServiceClient(conn))
 	if err != nil {
-		return nil, err
+		_ = conn.Close()
+		srv.GracefulStop()
+		return benchmark.FleetInstance{}, nil, err
 	}
-	return benchmark.Run(ctx, cfg, decider, decider)
+	return benchmark.FleetInstance{Decider: decider, Stats: decider}, func() { _ = conn.Close(); srv.GracefulStop() }, nil
 }
 
-func runA2(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
+// a2Factory stands up one A2 fleet instance: the A2 reference service and the
+// stateless worker-side adapter (unary submission with the pool piggybacked).
+func a2Factory(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (benchmark.FleetInstance, func(), error) {
 	srv := grpc.NewServer()
 	externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, external.NewA2Server(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
-		return nil, err
+		return benchmark.FleetInstance{}, nil, err
 	}
-	defer func() { _ = conn.Close(); srv.GracefulStop() }()
-
 	decider := benchmark.NewA2Decider(externalv1.NewExternalMatchmakingA2ServiceClient(conn))
-	return benchmark.Run(ctx, cfg, decider, decider)
+	return benchmark.FleetInstance{Decider: decider, Stats: decider}, func() { _ = conn.Close(); srv.GracefulStop() }, nil
 }
 
-func runB(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
+// bFactory stands up one B fleet instance: the B reference service and the
+// worker-side batcher adapter (batch submission, one pool snapshot per batch).
+func bFactory(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (benchmark.FleetInstance, func(), error) {
 	srv := grpc.NewServer()
 	externalv1.RegisterExternalMatchmakingBServiceServer(srv, external.NewBServer(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
-		return nil, err
+		return benchmark.FleetInstance{}, nil, err
 	}
-	defer func() { _ = conn.Close(); srv.GracefulStop() }()
-
 	decider := benchmark.NewBDecider(externalv1.NewExternalMatchmakingBServiceClient(conn), cfg.BatchSize, cfg.MaxWait)
-	return benchmark.Run(ctx, cfg, decider, decider)
+	return benchmark.FleetInstance{Decider: decider, Stats: decider}, func() { _ = conn.Close(); srv.GracefulStop() }, nil
 }
 
-func runC(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (*benchmark.Result, error) {
+// cFactory stands up one C fleet instance: the C reference service and the
+// shared bidi session adapter (pipelined submissions over one session).
+func cFactory(ctx context.Context, cfg benchmark.Config, delay external.ServerOption) (benchmark.FleetInstance, func(), error) {
 	srv := grpc.NewServer()
 	externalv1.RegisterExternalMatchmakingCServiceServer(srv, external.NewCServer(int(cfg.MatchSize), delay))
 	conn, err := serveBufconn(ctx, srv)
 	if err != nil {
-		return nil, err
+		return benchmark.FleetInstance{}, nil, err
 	}
-	defer func() { _ = conn.Close(); srv.GracefulStop() }()
-
 	decider, err := benchmark.NewCDecider(ctx, externalv1.NewExternalMatchmakingCServiceClient(conn))
 	if err != nil {
-		return nil, err
+		_ = conn.Close()
+		srv.GracefulStop()
+		return benchmark.FleetInstance{}, nil, err
 	}
-	return benchmark.Run(ctx, cfg, decider, decider)
-}
-
-// runFleet stands up the fleet: N independent matchmaker instances (each a
-// real worker + A2 service replica over bufconn, so each holds its own
-// decision core and possibly-stale pool view) pulling from one shared player
-// queue and arbitrating seat claims through one common match pool. Stale-view
-// seat collisions are the headline signal: instances race for the last seat,
-// the pool seats one and returns the loser's player to the matchmaking queue.
-func runFleet(ctx context.Context, cfg benchmark.Config, delay external.ServerOption, count int) (*benchmark.Result, error) {
-	var (
-		instances []benchmark.FleetInstance
-		cleanups  []func()
-	)
-	for i := 0; i < count; i++ {
-		srv := grpc.NewServer()
-		externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, external.NewA2Server(int(cfg.MatchSize), delay))
-		conn, err := serveBufconn(ctx, srv)
-		if err != nil {
-			return nil, err
-		}
-		decider := benchmark.NewA2Decider(externalv1.NewExternalMatchmakingA2ServiceClient(conn))
-		instances = append(instances, benchmark.FleetInstance{Decider: decider, Stats: decider})
-		cleanups = append(cleanups, func() { _ = conn.Close(); srv.GracefulStop() })
-	}
-	defer func() {
-		for _, c := range cleanups {
-			c()
-		}
-	}()
-
-	return benchmark.RunFleet(ctx, cfg, instances)
+	return benchmark.FleetInstance{Decider: decider, Stats: decider}, func() { _ = conn.Close(); srv.GracefulStop() }, nil
 }
 
 func printResult(pattern string, r *benchmark.Result) {
 	fmt.Printf("pattern %s\n", pattern)
 	fmt.Printf("  matched:              %d/%d (%.1f%%)\n", r.Matched, r.Players, r.MatchRate*100)
+	if r.Stranded > 0 {
+		fmt.Printf("  stranded:             %d (seated in incomplete matches)\n", r.Stranded)
+	}
 	fmt.Printf("  matched/sec:          %.1f\n", r.MatchedPerSec)
 	fmt.Printf("  wall time:            %s\n", r.WallTime)
 	fmt.Printf("  enqueue->MatchFound:  p50 %s  p95 %s  p99 %s\n", r.LatencyP50, r.LatencyP95, r.LatencyP99)

@@ -83,6 +83,24 @@ func (p *SharedMatchPool) TryMerge(matchID string, players []core.Player) ([]cor
 	return roster, len(roster) > before && len(roster) >= p.matchSize, ""
 }
 
+// OpenSeats returns the number of players seated in incomplete matches —
+// players waiting for teammates that may never arrive. Completed (full)
+// matches stay in the pool so stale proposals can see they are full, but they
+// can take no further seats and are not counted. The benchmark harness uses
+// this to report the stranded tail of a finite run.
+func (p *SharedMatchPool) OpenSeats() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	seats := 0
+	for _, players := range p.matches {
+		if len(players) < p.matchSize {
+			seats += len(players)
+		}
+	}
+	return seats
+}
+
 // Snapshot builds the current pool view for matchmaker instances to decide
 // against. Completed (full) matches stay in the pool so stale proposals can
 // see they are full; the version advances on every accepted merge.

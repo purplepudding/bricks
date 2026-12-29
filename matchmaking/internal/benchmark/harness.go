@@ -8,12 +8,12 @@ import (
 	"time"
 
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
-	"github.com/purplepudding/bricks/matchmaking/internal/worker"
 )
 
-// Config is the benchmark load profile. Per the design (D7) the profile is a
-// fixed player count at a fixed arrival rate with match_size 2; the defaults
-// are tuned during the spike.
+// Config is the benchmark load profile. The core design (D9) is a fleet:
+// every pattern runs under N independent matchmaker instances sharing one
+// player queue and one common match pool; the profile is a fixed player
+// count at a fixed arrival rate, tuned during the spike.
 type Config struct {
 	// Players is the total number of players submitted.
 	Players int
@@ -21,14 +21,24 @@ type Config struct {
 	Arrival time.Duration
 	// MatchSize is the party size the worker's guardrail enforces.
 	MatchSize int32
-	// Concurrency is the number of in-flight decisions the dispatcher allows.
+	// Concurrency is the number of in-flight decisions each matchmaker
+	// instance's dispatcher allows.
 	Concurrency int32
+	// MaxRetries caps how often a player may be re-enqueued after a
+	// rejection; zero selects the worker's default (3). Benchmark runs use
+	// the default — cap exhaustion is a measured signal (players dropped as
+	// timed out); tests asserting full seating raise the headroom so
+	// fleet race churn cannot truncate the happy path.
+	MaxRetries int32
 	// BatchSize and MaxWait are the worker-side batch controls for the B
 	// pattern (ignored by the other adapters).
 	BatchSize int
 	MaxWait   time.Duration
 	// RunTimeout caps the whole run; players still waiting when it expires
-	// are reported as unmatched.
+	// are reported as unmatched. A run also ends early when the fleet goes
+	// quiescent (empty queue, no in-flight decisions): the remaining players
+	// are terminal — seated in incomplete matches or dropped at the retry
+	// cap — and waiting longer cannot match them.
 	RunTimeout time.Duration
 }
 
@@ -40,6 +50,14 @@ type Result struct {
 	Players   int
 	Matched   int
 	MatchRate float64
+	// Stranded is how many players were still seated in incomplete matches
+	// when the run ended: they took a seat, but their match never filled and
+	// so never published. Finite fleet runs end this way — concurrent
+	// decisions on stale pool views scatter players across partial matches,
+	// and compact fill completes only some of them. Stranded players are not
+	// lost, requeued, or rejected; they are the tail cost of stale-view
+	// scatter. (Matched + Stranded + dropped + still-waiting = Players.)
+	Stranded int
 	// MatchedPerSec is matched players divided by wall time.
 	MatchedPerSec float64
 	WallTime      time.Duration
@@ -70,49 +88,6 @@ type Result struct {
 	// for patterns that carry the pool with every request or session.
 	PoolLagAvg float64
 	PoolLagMax uint64
-}
-
-// Run drives the real worker (concurrent dispatcher + guardrail) with the
-// given decider over the fixed load profile and collects the per-pattern
-// metric set. The load generator enqueues Players at the configured arrival
-// interval; the run ends when every player has been matched or RunTimeout
-// expires. The worker is shut down cleanly either way.
-func Run(ctx context.Context, cfg Config, decider worker.MatchDecider, stats StatsSource) (*Result, error) {
-	runCtx, cancel := context.WithTimeout(ctx, cfg.RunTimeout)
-	defer cancel()
-
-	tracker := &latencyTracker{}
-	bus := newHarnessBus(tracker.record)
-
-	w := worker.NewWorker(bus, decider, worker.WorkerConfig{
-		QueueSize:   int32(cfg.Players),
-		MatchSize:   cfg.MatchSize,
-		Concurrency: cfg.Concurrency,
-	})
-
-	done := make(chan error, 1)
-	go func() { done <- w.Run(runCtx) }()
-
-	// Load generator: a fixed player count at a fixed arrival interval.
-	start := time.Now()
-	if err := generateLoad(runCtx, bus, cfg); err != nil {
-		return nil, err
-	}
-
-	// Wait for every player to be matched, the worker to exit, or the run
-	// timeout to expire.
-	awaitCompletion(runCtx, done, tracker, cfg.Players)
-
-	wall := time.Since(start)
-	cancel() // stop the worker; Run returns context.Canceled
-	<-done
-
-	result := buildResult(cfg.Players, tracker.count(), wall, w.RejectionsByReason(),
-		stats.Requests(), stats.Bytes(), tracker.sorted())
-	if lagStats, ok := stats.(PoolLagStats); ok {
-		result.PoolLagAvg, result.PoolLagMax = lagStats.VersionLag()
-	}
-	return result, nil
 }
 
 // latencyTracker accumulates the enqueue→MatchFound latencies of matched
@@ -183,17 +158,31 @@ func generateLoad(ctx context.Context, bus core.MatchmakingBus, cfg Config) erro
 	return nil
 }
 
-// awaitCompletion waits until every player has been matched, the worker(s)
-// have exited, or the run deadline expires.
-func awaitCompletion(ctx context.Context, done <-chan error, tracker *latencyTracker, total int) {
+// awaitCompletion waits until every player has been matched, the fleet goes
+// quiescent, or the run deadline expires. Quiescence (empty shared queue and
+// no in-flight decisions) means no further match can be produced: the
+// remaining players are seated in incomplete matches (stranded) or were
+// dropped at the retry cap — waiting longer cannot match them. The quiescent
+// observation must hold on two consecutive ticks to rule out a
+// dequeue/claim race between observations.
+func awaitCompletion(ctx context.Context, done <-chan error, tracker *latencyTracker, total int, quiescent func() bool) {
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
+	streak := 0
 	for {
 		// Stop waiting when everyone matched or the run deadline expired;
 		// without the deadline check a fired runCtx makes the select below
 		// permanently ready and this loop spins.
 		if tracker.count() >= total || ctx.Err() != nil {
 			return
+		}
+		if quiescent() {
+			streak++
+			if streak >= 2 {
+				return
+			}
+		} else {
+			streak = 0
 		}
 		select {
 		case <-ticker.C:
@@ -204,10 +193,10 @@ func awaitCompletion(ctx context.Context, done <-chan error, tracker *latencyTra
 }
 
 // buildResult assembles the per-pattern metric set from the collected run
-// totals: match and rejection rates, traffic per player, throughput, and
-// the latency distribution (per-player min/mean/max alongside the p50/p95/p99
-// percentiles). latencies must be sorted ascending.
-func buildResult(players, matched int, wall time.Duration, rejections map[string]int64, requests, bytes int64, latencies []time.Duration) *Result {
+// totals: match, stranded, and rejection counts, traffic per player,
+// throughput, and the latency distribution (per-player min/mean/max
+// alongside the p50/p95/p99 percentiles). latencies must be sorted ascending.
+func buildResult(players, matched, stranded int, wall time.Duration, rejections map[string]int64, requests, bytes int64, latencies []time.Duration) *Result {
 	totalRejections := int64(0)
 	for _, n := range rejections {
 		totalRejections += n
@@ -216,6 +205,7 @@ func buildResult(players, matched int, wall time.Duration, rejections map[string
 	result := &Result{
 		Players:    players,
 		Matched:    matched,
+		Stranded:   stranded,
 		WallTime:   wall,
 		Rejections: rejections,
 	}

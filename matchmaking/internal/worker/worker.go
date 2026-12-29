@@ -564,6 +564,16 @@ func proposalSeatsPlayer(proposal *externalv1.ProposedMatchUpdate, playerID stri
 	return false
 }
 
+// InFlightCount returns the number of players dequeued but still awaiting a
+// decision (accepted and rejected players release their claim). The benchmark
+// harness uses this to detect quiescence: with an empty queue and nothing in
+// flight, no further match can be produced.
+func (w *Worker) InFlightCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.inFlight)
+}
+
 // RejectionsByReason returns a copy of the guardrail rejection counters keyed
 // by rejection reason ("membership", "capacity", "collision", "not_seated").
 // The benchmark harness uses these to quantify the guardrail tax per wire
