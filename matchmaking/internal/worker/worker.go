@@ -214,7 +214,9 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 		// the match first (this worker's view was stale). Return the player
 		// to the matchmaking queue under the same retry semantics as a
 		// guardrail rejection — preserving CreatedAt until the retry cap,
-		// then dropped as timed out.
+		// then dropped as timed out. The player is no longer awaiting a
+		// decision, so release its in-flight claim.
+		w.unmarkInFlightLocked(res.player.ID)
 		requeue := w.prepareRejectionLocked(res.player, mergeReason)
 		w.mu.Unlock()
 		if requeue != nil {
@@ -225,6 +227,9 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 		}
 		return
 	}
+	// The player is seated by an accepted proposal: it is no longer awaiting
+	// a decision, so release its in-flight claim.
+	w.unmarkInFlightLocked(res.player.ID)
 	w.mu.Unlock()
 
 	if publish {
