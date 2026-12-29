@@ -47,7 +47,8 @@ func TestValidateProposal_Accept(t *testing.T) {
 
 	assert.Equal(t, "", w.validateProposalLocked(subject, update), "valid proposal must be accepted")
 
-	match, publish := w.mergeAndSeatLocked(subject, update)
+	match, publish, mergeReason := w.mergeAndSeatLocked(subject, update)
+	assert.Empty(t, mergeReason, "the shared-pool-less merge must be accepted")
 	assert.True(t, publish, "the acceptance fills the match to match_size, so it publishes")
 	assert.Equal(t, "m1", match.MatchId)
 	require.Len(t, match.Parties[0], 3, "merge keeps existing seated players plus the delta")
@@ -74,7 +75,8 @@ func TestValidateProposal_NewUntrackedMatch(t *testing.T) {
 	}
 
 	assert.Equal(t, "", w.validateProposalLocked(subject, update))
-	match, publish := w.mergeAndSeatLocked(subject, update)
+	match, publish, mergeReason := w.mergeAndSeatLocked(subject, update)
+	assert.Empty(t, mergeReason)
 	assert.True(t, publish, "an untracked match is a complete decision, published immediately")
 	assert.Equal(t, "", match.MatchId)
 	assert.Empty(t, w.openMatches, "new untracked matches are not registered")
@@ -176,7 +178,8 @@ func TestMerge_PartialFillStaysOpen(t *testing.T) {
 	w.queue = []core.Player{{ID: "p2"}}
 
 	update := &externalv1.ProposedMatchUpdate{MatchId: "m1", Placements: placements("p1")}
-	match, publish := w.mergeAndSeatLocked(subject, update)
+	match, publish, mergeReason := w.mergeAndSeatLocked(subject, update)
+	assert.Empty(t, mergeReason)
 	assert.False(t, publish, "a half-filled match stays in the open pool")
 	assert.Len(t, match.Parties[0], 1)
 	assert.Contains(t, w.openMatches, "m1", "the open match stays in the pool for filling")
@@ -185,7 +188,8 @@ func TestMerge_PartialFillStaysOpen(t *testing.T) {
 	p2 := w.queue[0]
 	w.inFlight[p2.ID] = p2
 	update2 := &externalv1.ProposedMatchUpdate{MatchId: "m1", Placements: placements("p2")}
-	match2, publish2 := w.mergeAndSeatLocked(p2, update2)
+	match2, publish2, mergeReason2 := w.mergeAndSeatLocked(p2, update2)
+	assert.Empty(t, mergeReason2)
 	assert.True(t, publish2, "filling the match publishes it")
 	require.Len(t, match2.Parties[0], 2)
 }

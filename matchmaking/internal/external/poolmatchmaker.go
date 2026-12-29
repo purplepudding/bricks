@@ -1,22 +1,25 @@
 package external
 
 import (
-	"fmt"
 	"sync"
 
+	"github.com/google/uuid"
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 )
 
 // PoolMatchmaker is the shared decision core used by all four reference
-// external implementations: it seats players into open matches up to
-// match_size and opens a new match when none has room. The benchmark harness
-// and the reference servers share one policy so the measured differences come
-// from the transport pattern, not from different matchmakers.
+// external implementations and every fleet instance: it seats players into
+// open matches up to match_size and opens a new match when none has room.
+// The benchmark harness and the reference servers share one policy so the
+// measured differences come from the transport pattern, not from different
+// matchmakers.
 //
 // The core's pool view comes from the snapshots it is given (per request,
 // per stream, or via a sync channel) and may be stale; Bricks validates every
 // proposal it accepts. The core additionally tracks the matches it proposed
-// so it does not lose track of seats between confirmations.
+// so it does not lose track of seats between confirmations. Match ids are
+// uuids, so identifiers never collide across instances and every instance can
+// reference any match in the common pool.
 type PoolMatchmaker struct {
 	matchSize int
 
@@ -26,8 +29,6 @@ type PoolMatchmaker struct {
 	// matches Bricks confirmed through a pool snapshot and matches the core
 	// proposed but Bricks has not confirmed yet.
 	open map[string][]string
-	// seq generates identifiers for matches the core opens.
-	seq int64
 }
 
 // NewPoolMatchmaker creates a decision core that seats up to matchSize
@@ -53,11 +54,22 @@ func (p *PoolMatchmaker) Decide(player *externalv1.PlayerInfo, pool *externalv1.
 
 	// Merge the pool snapshot into the registry so matches Bricks holds that
 	// the core has not seen yet become fill candidates. A match already known
-	// keeps the core's seat count, which is a superset of the snapshot's
-	// (confirmed seats plus pending proposals).
+	// keeps the core's seat count — a superset of the snapshot's (confirmed
+	// seats plus pending proposals) — unless the pool holds more players in
+	// the match than the core: seatings by other matchmaker instances the
+	// core has not seen yet. In that case the pool's roster wins and the core
+	// converges with the common pool instead of proposing to fill a match
+	// that is already full.
 	for _, m := range pool.GetMatches() {
 		id := m.GetMatchId()
-		if _, ok := p.open[id]; ok {
+		if seated, ok := p.open[id]; ok {
+			if len(m.GetPlayers()) > len(seated) {
+				ids := make([]string, 0, len(m.GetPlayers()))
+				for _, player := range m.GetPlayers() {
+					ids = append(ids, player.GetId())
+				}
+				p.open[id] = ids
+			}
 			continue
 		}
 		if len(m.GetPlayers()) >= p.matchSize {
@@ -73,7 +85,8 @@ func (p *PoolMatchmaker) Decide(player *externalv1.PlayerInfo, pool *externalv1.
 	}
 
 	// Compact fill: the fullest open match with room; ties break on match id
-	// for determinism. When none has room, open a new match.
+	// for determinism. When none has room, open a new match under a globally
+	// unique identifier (uuids never collide across instances).
 	matchID := ""
 	bestSeats := -1
 	for id, seated := range p.open {
@@ -87,8 +100,7 @@ func (p *PoolMatchmaker) Decide(player *externalv1.PlayerInfo, pool *externalv1.
 		}
 	}
 	if matchID == "" {
-		p.seq++
-		matchID = fmt.Sprintf("match-%d", p.seq)
+		matchID = uuid.New().String()
 	}
 
 	p.open[matchID] = append(p.open[matchID], player.GetId())

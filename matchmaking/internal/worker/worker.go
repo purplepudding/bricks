@@ -45,6 +45,12 @@ type Worker struct {
 	decider MatchDecider
 	cfg     WorkerConfig
 
+	// pool is the common match pool backing the worker when set (fleet
+	// deployments share one pool across matchmaker instances); it is
+	// immutable after construction, so no lock guards the pointer. When nil,
+	// the worker's private openMatches registry is the source of truth.
+	pool *SharedMatchPool
+
 	// Guardrail and pool state; mu guards everything below.
 	mu          sync.Mutex
 	queue       []core.Player            // latest waiting-player snapshot (ListQueuedPlayers)
@@ -56,11 +62,24 @@ type Worker struct {
 	rejections  map[string]int64         // guardrail rejection counters by reason
 }
 
+// WorkerOption customizes a Worker beyond its config.
+type WorkerOption func(*Worker)
+
+// WithSharedPool backs the worker's open-match registry with a common pool
+// shared across matchmaker instances. Pool snapshots come from the common
+// pool and accepted seatings are arbitrated by it atomically: when another
+// instance fills a match first, this worker's stale proposal is rejected and
+// the player returns to the matchmaking queue. The worker's private
+// openMatches registry is bypassed in this mode.
+func WithSharedPool(pool *SharedMatchPool) WorkerOption {
+	return func(w *Worker) { w.pool = pool }
+}
+
 // NewWorker creates a new Worker instance. The decider seam resolves match
 // decisions for dequeued players (external service or local strategy); every
 // proposed update is validated against match configuration before acceptance.
-func NewWorker(bus core.MatchmakingBus, decider MatchDecider, cfg WorkerConfig) *Worker {
-	return &Worker{
+func NewWorker(bus core.MatchmakingBus, decider MatchDecider, cfg WorkerConfig, opts ...WorkerOption) *Worker {
+	w := &Worker{
 		bus:         bus,
 		decider:     decider,
 		cfg:         cfg,
@@ -70,6 +89,10 @@ func NewWorker(bus core.MatchmakingBus, decider MatchDecider, cfg WorkerConfig) 
 		openMatches: make(map[string][]core.Player),
 		rejections:  make(map[string]int64),
 	}
+	for _, opt := range opts {
+		opt(w)
+	}
+	return w
 }
 
 // Run starts the worker loop. It continuously dequeues players and issues
@@ -185,7 +208,23 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 		return
 	}
 
-	match, publish := w.mergeAndSeatLocked(res.player, res.proposal)
+	match, publish, mergeReason := w.mergeAndSeatLocked(res.player, res.proposal)
+	if mergeReason != "" {
+		// The common pool rejected the seat claim: another instance filled
+		// the match first (this worker's view was stale). Return the player
+		// to the matchmaking queue under the same retry semantics as a
+		// guardrail rejection — preserving CreatedAt until the retry cap,
+		// then dropped as timed out.
+		requeue := w.prepareRejectionLocked(res.player, mergeReason)
+		w.mu.Unlock()
+		if requeue != nil {
+			if err := w.bus.EnqueuePlayer(ctx, *requeue); err != nil {
+				slog.Error("failed to re-enqueue player after pool rejection",
+					"player", res.player.ID, "err", err)
+			}
+		}
+		return
+	}
 	w.mu.Unlock()
 
 	if publish {
@@ -222,17 +261,23 @@ func (w *Worker) validateProposalLocked(player core.Player, proposal *externalv1
 		}
 	}
 
-	// Placements are a delta merged into the open match; party_count counts
-	// seated players (each player is its own party until teams exist).
-	seen := make(map[string]struct{}, len(proposal.GetPlacements()))
-	for _, existing := range w.openMatches[proposal.GetMatchId()] {
-		seen[existing.ID] = struct{}{}
-	}
-	for _, placement := range proposal.GetPlacements() {
-		seen[placement.GetPlayerId()] = struct{}{}
-	}
-	if len(seen) > w.maxMatchSize() {
-		return reasonCapacity
+	// Capacity: with a shared pool, TryMerge arbitrates seat claims
+	// atomically and rejects a merged roster that exceeds match_size (another
+	// instance claimed the seat first), so the check is skipped here; without
+	// one, the local registry is checked. Placements are a delta merged into
+	// the open match; party_count counts seated players (each player is its
+	// own party until teams exist).
+	if w.pool == nil {
+		seen := make(map[string]struct{}, len(proposal.GetPlacements()))
+		for _, existing := range w.openMatches[proposal.GetMatchId()] {
+			seen[existing.ID] = struct{}{}
+		}
+		for _, placement := range proposal.GetPlacements() {
+			seen[placement.GetPlayerId()] = struct{}{}
+		}
+		if len(seen) > w.maxMatchSize() {
+			return reasonCapacity
+		}
 	}
 
 	for _, placement := range proposal.GetPlacements() {
@@ -275,7 +320,14 @@ func (w *Worker) isWaitingLocked(id string, subject string) bool {
 // roster reaches the configured match size, so partial matches stay in the
 // open pool for the external service to fill and every player receives
 // exactly one match result.
-func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.ProposedMatchUpdate) (core.Match, bool) {
+//
+// With a shared pool, seat claims are arbitrated by the pool atomically:
+// TryMerge seats the merged roster when it fits and reports whether the match
+// just completed; when the roster does not fit (another instance claimed the
+// seat first) the rejection reason is returned instead and the caller returns
+// the player to the matchmaking queue. The third return value is the
+// rejection reason, "" when the merge was accepted.
+func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.ProposedMatchUpdate) (core.Match, bool, string) {
 	matchID := proposal.GetMatchId()
 
 	// Resolve player objects: the subject from the decision, other referenced
@@ -288,6 +340,35 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 		}
 		index[p.ID] = len(merged)
 		merged = append(merged, p)
+	}
+
+	if w.pool != nil {
+		// Common-pool mode: resolve the subject and any referenced players
+		// still visible in this worker's queue snapshot, then let the pool
+		// arbitrate seat claims atomically. Players already seated by other
+		// instances are already in the pool's roster and are deduplicated by
+		// TryMerge; a roster that does not fit means another instance claimed
+		// the seat first and the caller requeues this player.
+		for _, placement := range proposal.GetPlacements() {
+			if placement.GetPlayerId() == player.ID {
+				add(player)
+				continue
+			}
+			if p, ok := w.findQueuedLocked(placement.GetPlayerId()); ok {
+				add(p)
+			}
+		}
+		roster, publish, reason := w.pool.TryMerge(matchID, merged)
+		if reason != "" {
+			return core.Match{}, false, reason
+		}
+		for _, p := range roster {
+			w.seated[p.ID] = struct{}{}
+		}
+		return core.Match{
+			MatchId: matchID,
+			Parties: [][]core.Player{roster},
+		}, publish, ""
 	}
 
 	if matchID == "" {
@@ -308,7 +389,7 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 		return core.Match{
 			MatchId: matchID,
 			Parties: [][]core.Player{merged},
-		}, true
+		}, true, ""
 	}
 
 	// Merge into the open match: existing seated players first, then the
@@ -345,7 +426,7 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 	return core.Match{
 		MatchId: matchID,
 		Parties: [][]core.Player{merged},
-	}, publish
+	}, publish, ""
 }
 
 // prepareRejectionLocked counts the rejection and decides the player's fate:
@@ -368,9 +449,15 @@ func (w *Worker) prepareRejectionLocked(player core.Player, reason string) *core
 	return &requeued
 }
 
-// poolSnapshot builds the current open match pool for a decision. The version
-// advances monotonically on every propagation (each acceptance).
+// poolSnapshot builds the current open match pool for a decision. With a
+// shared pool, the common pool is the source of truth and its snapshot (which
+// retains completed matches so stale proposals can see they are full) is
+// served directly; otherwise the worker's private registry is used. The
+// version advances monotonically on every propagation (each acceptance).
 func (w *Worker) poolSnapshot() *externalv1.MatchPool {
+	if w.pool != nil {
+		return w.pool.Snapshot()
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 

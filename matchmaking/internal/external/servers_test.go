@@ -149,7 +149,7 @@ func TestBServer_SubmitBatchOverBufconn(t *testing.T) {
 // submitted after it.
 func TestCServer_SessionOverBufconn(t *testing.T) {
 	srv := grpc.NewServer()
-	c := NewCServer(2)
+	c := NewCServer(3)
 	externalv1.RegisterExternalMatchmakingCServiceServer(srv, c)
 	conn := newBufconnConn(t, srv)
 	client := externalv1.NewExternalMatchmakingCServiceClient(conn)
@@ -158,7 +158,8 @@ func TestCServer_SessionOverBufconn(t *testing.T) {
 	stream, err := client.Session(ctx)
 	require.NoError(t, err)
 
-	// First player on an empty view: a new match is opened.
+	// First player on an empty view: a new match is opened (uuid id — it is
+	// opaque to the client).
 	require.NoError(t, stream.Send(&externalv1.SessionRequest{
 		Message: &externalv1.SessionRequest_Player{Player: &externalv1.PlayerInfo{Id: "p1"}},
 	}))
@@ -169,12 +170,15 @@ func TestCServer_SessionOverBufconn(t *testing.T) {
 
 	// Push a pool snapshot, then a second player: the server processes the
 	// stream in order, so the second player is seated into the snapshot's
-	// open match.
+	// open match. The snapshot's match holds more seats than the match the
+	// first player opened, so it is unambiguously the fill candidate: had
+	// the snapshot been processed after the player, the player would have
+	// gone into the first player's match instead.
 	require.NoError(t, stream.Send(&externalv1.SessionRequest{
 		Message: &externalv1.SessionRequest_Pool{Pool: &externalv1.MatchPool{
 			Version: 2,
 			Matches: []*externalv1.MatchInfo{
-				{MatchId: "m2", PartyCount: 1, Players: []*externalv1.PlayerInfo{{Id: "x1"}}},
+				{MatchId: "m2", PartyCount: 2, Players: []*externalv1.PlayerInfo{{Id: "x1"}, {Id: "x2"}}},
 			},
 		}},
 	}))

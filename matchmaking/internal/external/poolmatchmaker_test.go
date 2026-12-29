@@ -3,6 +3,7 @@ package external
 import (
 	"testing"
 
+	"github.com/google/uuid"
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,4 +100,66 @@ func TestPoolMatchmaker_TeamIndexIsZero(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, u.GetPlacements(), 1)
 	assert.Equal(t, int32(0), u.GetPlacements()[0].GetTeamIndex())
+}
+
+// TestPoolMatchmaker_MatchIDsAreUUIDs verifies matches the core opens are
+// identified by uuids: identifiers never collide across fleet instances, so
+// every instance can reference any match in the common pool.
+func TestPoolMatchmaker_MatchIDsAreUUIDs(t *testing.T) {
+	core := NewPoolMatchmaker(2)
+
+	u1, err := core.Decide(&externalv1.PlayerInfo{Id: "p1"}, &externalv1.MatchPool{})
+	require.NoError(t, err)
+	_, err = uuid.Parse(u1.GetMatchId())
+	require.NoError(t, err, "opened match id must be a uuid")
+
+	// A second core opens ids from the same namespace: distinct, never
+	// colliding.
+	other := NewPoolMatchmaker(2)
+	u2, err := other.Decide(&externalv1.PlayerInfo{Id: "p2"}, &externalv1.MatchPool{})
+	require.NoError(t, err)
+	_, err = uuid.Parse(u2.GetMatchId())
+	require.NoError(t, err)
+	assert.NotEqual(t, u1.GetMatchId(), u2.GetMatchId())
+}
+
+// TestPoolMatchmaker_ConvergesWithCommonPool verifies the fleet convergence
+// rule: when the common pool holds more players in a match the core already
+// knows — seatings by other matchmaker instances the core has not seen — the
+// pool's roster wins. The core stops proposing to fill a match that is
+// already full instead of stranding players behind a capacity-rejected
+// proposal.
+func TestPoolMatchmaker_ConvergesWithCommonPool(t *testing.T) {
+	core := NewPoolMatchmaker(3)
+
+	// The core opens a match and seats one player.
+	u1, err := core.Decide(&externalv1.PlayerInfo{Id: "p1"}, &externalv1.MatchPool{})
+	require.NoError(t, err)
+	matchID := u1.GetMatchId()
+
+	// The common pool has since been filled to match_size by other
+	// instances (seatings the core has not seen).
+	pool := &externalv1.MatchPool{
+		Version: 5,
+		Matches: []*externalv1.MatchInfo{
+			{
+				MatchId:    matchID,
+				PartyCount: 3,
+				Players: []*externalv1.PlayerInfo{
+					{Id: "p1"}, {Id: "q1"}, {Id: "q2"},
+				},
+			},
+		},
+	}
+
+	// The match is full in the pool: the core adopts the pool's roster and
+	// opens a new match instead of proposing to fill the full one.
+	u2, err := core.Decide(&externalv1.PlayerInfo{Id: "p2"}, pool)
+	require.NoError(t, err)
+	assert.NotEqual(t, matchID, u2.GetMatchId(), "a full match must not be proposed to fill")
+
+	// The adopted match stays full for further decisions too.
+	u3, err := core.Decide(&externalv1.PlayerInfo{Id: "p3"}, pool)
+	require.NoError(t, err)
+	assert.NotEqual(t, matchID, u3.GetMatchId())
 }

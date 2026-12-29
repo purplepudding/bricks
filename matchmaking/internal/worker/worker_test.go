@@ -200,3 +200,150 @@ func TestNewDeciderEmptyAddressUsesLocalStrategy(t *testing.T) {
 	_, ok := decider.(LocalStubDecider)
 	require.True(t, ok, "empty external address must select the local strategy")
 }
+
+// TestWorker_SharedPoolFullMatchRequeuesPlayer verifies the fleet rejection
+// path end to end: with a common pool, a proposal that seats a player into a
+// match another instance already filled is rejected by the pool's capacity
+// arbitration (the guardrail's capacity check is delegated to the pool), and
+// the player is returned to the matchmaking queue under the retry semantics —
+// re-enqueued preserving CreatedAt until the cap, then dropped as timed out.
+func TestWorker_SharedPoolFullMatchRequeuesPlayer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := &fakeBus{
+		players:   make(chan core.Player, 4),
+		published: make(chan core.Match, 4),
+	}
+
+	// The common pool already holds a full match: every seat claim on it
+	// is rejected — another instance claimed the seats first.
+	pool := NewSharedMatchPool(2)
+	_, _, reason := pool.TryMerge("m1", poolPlayers("x1", "x2"))
+	require.Empty(t, reason)
+
+	createdAt := time.Now().Add(-time.Minute)
+	decider := deciderFunc(func(_ context.Context, player core.Player, _ *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
+		return &externalv1.ProposedMatchUpdate{
+			MatchId:    "m1",
+			Placements: placements(player.ID),
+		}, nil
+	})
+
+	w := NewWorker(bus, decider, WorkerConfig{MatchSize: 2, Concurrency: 1, MaxRetries: 1}, WithSharedPool(pool))
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting, CreatedAt: createdAt}
+
+	// MaxRetries=1: one re-enqueue, then the player is dropped as timed out
+	// (two capacity rejections total, no further re-enqueues).
+	require.Eventually(t, func() bool {
+		return w.RejectionsByReason()[reasonCapacity] == 2
+	}, 2*time.Second, 10*time.Millisecond)
+
+	requeued := bus.RequeuedPlayers()
+	require.Len(t, requeued, 1, "the rejected player is re-enqueued exactly once")
+	assert.Equal(t, "p1", requeued[0].ID)
+	assert.Equal(t, createdAt, requeued[0].CreatedAt, "re-enqueue must preserve wait time")
+
+	select {
+	case match := <-bus.published:
+		t.Fatalf("the player must not be published: %v", match)
+	default:
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not shut down after context cancellation")
+	}
+}
+
+// TestWorker_SharedPoolSeatRaceRequeuesLoser verifies the stale-view
+// collision the common pool arbitrates: two workers pull different players
+// from the same queue and both propose to fill the last seat of a match. The
+// pool seats the first claimant (the match publishes) and rejects the other —
+// the seat was claimed first — and the loser's player is returned to the
+// matchmaking queue.
+func TestWorker_SharedPoolSeatRaceRequeuesLoser(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := &fakeBus{
+		players:   make(chan core.Player, 4),
+		published: make(chan core.Match, 4),
+	}
+
+	// A match with one open seat, seeded by a third party; both workers'
+	// views show it as fillable.
+	pool := NewSharedMatchPool(2)
+	_, _, reason := pool.TryMerge("m1", poolPlayers("x1"))
+	require.Empty(t, reason)
+
+	// The sleep widens the race window: both decisions are in flight while
+	// the match still shows one open seat in each worker's view.
+	decider := deciderFunc(func(_ context.Context, player core.Player, _ *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
+		time.Sleep(15 * time.Millisecond)
+		return &externalv1.ProposedMatchUpdate{
+			MatchId:    "m1",
+			Placements: placements(player.ID),
+		}, nil
+	})
+
+	w1 := NewWorker(bus, decider, WorkerConfig{MatchSize: 2, Concurrency: 1, MaxRetries: 1}, WithSharedPool(pool))
+	w2 := NewWorker(bus, decider, WorkerConfig{MatchSize: 2, Concurrency: 1, MaxRetries: 1}, WithSharedPool(pool))
+	done1, done2 := make(chan error, 1), make(chan error, 1)
+	go func() { done1 <- w1.Run(ctx) }()
+	go func() { done2 <- w2.Run(ctx) }()
+
+	createdAt := time.Now().Add(-time.Minute)
+	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting, CreatedAt: createdAt}
+	bus.players <- core.Player{ID: "p2", State: core.PlayerWaiting, CreatedAt: createdAt}
+
+	// The race resolves deterministically: one claimant fills the match and
+	// publishes; the loser is rejected (capacity) and returned to the
+	// matchmaking queue. The retry caps are per worker, so the loser can be
+	// re-enqueued once per instance before it is dropped as timed out —
+	// at-least-once delivery across the fleet.
+	require.Eventually(t, func() bool {
+		return len(bus.RequeuedPlayers()) >= 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Exactly one publish: the claimant's, with the seeded player plus the
+	// winner — the loser is not seated.
+	select {
+	case match := <-bus.published:
+		require.Len(t, match.Parties, 1)
+		require.Len(t, match.Parties[0], 2)
+		assert.Equal(t, "m1", match.MatchId)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the winning claim was not published")
+	}
+	select {
+	case extra := <-bus.published:
+		t.Fatalf("exactly one match may publish from the race: %v", extra)
+	default:
+	}
+
+	// The loser returned to the matchmaking queue, wait time preserved:
+	// every re-enqueue is the losing player's (the winner was published).
+	requeued := bus.RequeuedPlayers()
+	require.NotEmpty(t, requeued, "the losing player is re-enqueued")
+	for _, p := range requeued {
+		assert.Contains(t, []string{"p1", "p2"}, p.ID)
+		assert.Equal(t, createdAt, p.CreatedAt)
+	}
+
+	cancel()
+	for _, done := range []chan error{done1, done2} {
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker did not shut down after context cancellation")
+		}
+	}
+}

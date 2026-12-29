@@ -5,7 +5,11 @@
 // arrival rate, and prints the per-pattern metric set.
 //
 // The benchmark measures the transport pattern, not different matchmakers:
-// all four shapes share the same poolMatchmaker decision core.
+// all four shapes share the same poolMatchmaker decision core. The Fleet
+// pattern is the exception by design: N independent matchmaker instances
+// (each a real worker + reference-service replica) pull from one shared
+// player queue and arbitrate seat claims through one common match pool, so
+// stale-view collisions fire the guardrail's capacity rejection naturally.
 package main
 
 import (
@@ -36,6 +40,8 @@ func main() {
 		batchMaxWait = flag.Duration("batch-max-wait", 10*time.Millisecond, "worker-side batch deadline for pattern B")
 		delayMin     = flag.Duration("delay-min", 0, "lower bound of the simulated external-service response delay (with -delay-max; 0 disables)")
 		delayMax     = flag.Duration("delay-max", 0, "upper bound of the simulated external-service response delay; 0 disables the delay")
+		matchSize    = flag.Int("match-size", 12, "party size the worker's guardrail enforces")
+		fleetCount   = flag.Int("fleet-instances", 3, "number of independent matchmaker instances for pattern Fleet")
 	)
 	flag.Parse()
 
@@ -49,7 +55,7 @@ func main() {
 	cfg := benchmark.Config{
 		Players:     *players,
 		Arrival:     arrivalInterval,
-		MatchSize:   2, // the existing configured match size (D7)
+		MatchSize:   int32(*matchSize),
 		Concurrency: int32(*concurrency),
 		BatchSize:   *batchSize,
 		MaxWait:     *batchMaxWait,
@@ -79,10 +85,13 @@ func main() {
 		{"C", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
 			return runC(ctx, cfg, delayOpt)
 		}},
+		{"Fleet", func(ctx context.Context, cfg benchmark.Config) (*benchmark.Result, error) {
+			return runFleet(ctx, cfg, delayOpt, *fleetCount)
+		}},
 	}
 
-	fmt.Printf("load profile: %d players @ %.0f players/sec (interval %s), match_size 2, concurrency %d, batch %d/%s, timeout %s",
-		cfg.Players, 1/cfg.Arrival.Seconds(), cfg.Arrival, cfg.Concurrency, cfg.BatchSize, cfg.MaxWait, cfg.RunTimeout)
+	fmt.Printf("load profile: %d players @ %.0f players/sec (interval %s), match_size %d, concurrency %d, batch %d/%s, timeout %s, fleet %d instances",
+		cfg.Players, 1/cfg.Arrival.Seconds(), cfg.Arrival, cfg.MatchSize, cfg.Concurrency, cfg.BatchSize, cfg.MaxWait, cfg.RunTimeout, *fleetCount)
 	if *delayMax > 0 {
 		fmt.Printf(", service delay %s-%s", *delayMin, *delayMax)
 	}
@@ -174,12 +183,44 @@ func runC(ctx context.Context, cfg benchmark.Config, delay external.ServerOption
 	return benchmark.Run(ctx, cfg, decider, decider)
 }
 
+// runFleet stands up the fleet: N independent matchmaker instances (each a
+// real worker + A2 service replica over bufconn, so each holds its own
+// decision core and possibly-stale pool view) pulling from one shared player
+// queue and arbitrating seat claims through one common match pool. Stale-view
+// seat collisions are the headline signal: instances race for the last seat,
+// the pool seats one and returns the loser's player to the matchmaking queue.
+func runFleet(ctx context.Context, cfg benchmark.Config, delay external.ServerOption, count int) (*benchmark.Result, error) {
+	var (
+		instances []benchmark.FleetInstance
+		cleanups  []func()
+	)
+	for i := 0; i < count; i++ {
+		srv := grpc.NewServer()
+		externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, external.NewA2Server(int(cfg.MatchSize), delay))
+		conn, err := serveBufconn(ctx, srv)
+		if err != nil {
+			return nil, err
+		}
+		decider := benchmark.NewA2Decider(externalv1.NewExternalMatchmakingA2ServiceClient(conn))
+		instances = append(instances, benchmark.FleetInstance{Decider: decider, Stats: decider})
+		cleanups = append(cleanups, func() { _ = conn.Close(); srv.GracefulStop() })
+	}
+	defer func() {
+		for _, c := range cleanups {
+			c()
+		}
+	}()
+
+	return benchmark.RunFleet(ctx, cfg, instances)
+}
+
 func printResult(pattern string, r *benchmark.Result) {
 	fmt.Printf("pattern %s\n", pattern)
 	fmt.Printf("  matched:              %d/%d (%.1f%%)\n", r.Matched, r.Players, r.MatchRate*100)
 	fmt.Printf("  matched/sec:          %.1f\n", r.MatchedPerSec)
 	fmt.Printf("  wall time:            %s\n", r.WallTime)
 	fmt.Printf("  enqueue->MatchFound:  p50 %s  p95 %s  p99 %s\n", r.LatencyP50, r.LatencyP95, r.LatencyP99)
+	fmt.Printf("  time-to-match:        min %s  mean %s  max %s\n", r.LatencyMin, r.LatencyMean, r.LatencyMax)
 	fmt.Printf("  requests/player:      %.2f\n", r.RequestsPerPlayer)
 	fmt.Printf("  bytes/player:         %.0f\n", r.BytesPerPlayer)
 	fmt.Printf("  rejections:           %s (rate %.2f)\n", formatRejections(r.Rejections), r.RejectionRate)
