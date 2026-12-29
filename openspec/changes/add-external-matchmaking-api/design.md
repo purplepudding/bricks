@@ -48,7 +48,7 @@ Alternatives: gateway-exposed HTTP — rejected; the caller is our own worker, a
 | B `ExternalMatchmakingB` | unary `SubmitBatch(players, pool)` | per-batch snapshot | low (batches) | low |
 | C `ExternalMatchmakingC` | bidi `Session` (oneof: player / pool update) | session multiplexed | high | high |
 
-All four live in the tree now; the winner-integration change prunes the losers (acceptable: the tree is new in this change and has no external consumers yet). B's batch controls (`max_batch_size`, `max_wait`) are worker-side config, not API fields — the external service only ever sees batches.
+All four live in the tree now; the winner-integration change prunes the losers (acceptable: the tree is new in this change and has no external consumers yet). B's batch controls (`max_batch_size`, `max_wait`) are worker-side config, not API fields — the external service only ever sees batches. Under the benchmark's fleet core (D9), each shape is exercised as the worker↔service interface of N independent instances sharing one queue and one common pool; the shapes are candidate interfaces, not candidate matchmakers.
 
 ### D4: Immediacy rule binds both sides
 
@@ -82,9 +82,11 @@ Metrics: players matched/sec; enqueue→MatchFound latency p50/p95/p99; requests
 
 A new `api/pkg/pb/bricks/external/v1/gen.go` adds a mockgen line for the external server interface (mirroring `bricks/v1/gen.go`), so the fake external service in tests and the harness is contract-checked. `mage gen` picks it up automatically.
 
-### D9: Fleet pattern — N independent instances, one shared pool
+### D9: The fleet is the core design — A1/A2/B/C are its interfaces
 
-The fleet pattern simulates real-world external matchmaking: `-fleet-instances` (default 3) independent matchmaker instances — each a real worker + A2 service replica (`external.NewA2Server` + `benchmark.NewA2Decider`, reusing the `WithRespondDelay` knob to widen the stale window) — each with its own decision core and possibly-stale pool view, pulling from **one shared player queue** and arbitrating seat claims through **one common match pool** (`worker.SharedMatchPool`). The pool is the arbitration point and source of truth: `TryMerge` applies capacity + seats atomically with dedupe and publishes only on grow; the per-instance views are caches that may be stale.
+The benchmark's core design is a **fleet**: `-fleet-instances` (default 3) independent matchmaker instances — each a real worker + one decider adapter + its own reference-service replica over `bufconn` (reusing the `WithRespondDelay` knob to widen the stale window) — each with its own decision core and possibly-stale pool view, pulling from **one shared player queue** and arbitrating seat claims through **one common match pool** (`worker.SharedMatchPool`). The pool is the arbitration point and source of truth: `TryMerge` applies capacity + seats atomically with dedupe and publishes only on grow; the per-instance views are caches that may be stale.
+
+**Every wire pattern runs under this core.** A1, A2, B and C are the interface between the core code and the external service — the decider adapter each instance holds — not different matchmakers: all four share the same `poolMatchmaker` decision core, so the benchmark measures the interface, not the match policy. There is no standalone "fleet" pattern; N=1 is the degenerate fleet. An earlier revision treated the fleet as a fifth pattern alongside the four shapes; that framing was wrong and was removed — the fleet is the deployment the patterns run in.
 
 Key properties:
 
@@ -93,6 +95,8 @@ Key properties:
 - **The loser requeues with existing retry semantics**: pool rejections run the same `prepareRejectionLocked` path as guardrail rejections (re-enqueue preserving `CreatedAt`, per-worker cap `defaultMaxRetries = 3`, then drop as timed out). Each instance has its own cap, so a losing player can be re-enqueued once per instance before dropping — at-least-once across the fleet.
 - **Convergence rule** (`poolMatchmaker`): for a known match, adopt the pool roster when the pool holds more players than the local registry (seatings by other instances).
 - **Worker integration is opt-in**: variadic `WithSharedPool(pool)`. In pool mode `validateProposalLocked` skips the private capacity check (delegated to `TryMerge`) and bypasses the private `openMatches` registry; private-registry mode behavior is unchanged.
+- **Terminal stranding is a property, and it is measured.** A finite fleet run can end with players *stranded*: concurrent decisions on stale pool views scatter players across partial matches (the first in-flight wave opens one match per player on an empty view; compact fill then completes only some of them), and a partial match that never fills never publishes. Stranded players are not lost, requeued, or rejected — they are seated in incomplete matches. The harness therefore ends a run at **quiescence** (empty shared queue, nothing in flight: terminal players cannot be matched by waiting longer) instead of burning the full run timeout, and reports `Stranded` alongside `Matched`; the accounting identity is `Matched + Stranded + dropped + still-waiting = Players`. Early-publishing partial matches after a match-age timeout is the production remedy for the stranded tail; it is a follow-up decision, not part of this change.
+- **Seat claims release on every terminal path** (found during stall diagnosis): an accepted proposal and a pool rejection both release the player's in-flight claim — the `inFlight` map holds only players awaiting a decision, which is what quiescence detection and the guardrail's collision check rely on. (The `seated`/`retries` maps still accumulate for the run's lifetime; production cleanup is a follow-up.)
 
 This supersedes D7's `match_size` 2 default: `-match-size` (default 12) applies to all patterns, and fleet runs use player counts divisible by it so a structural remainder doesn't mask the collision signal. The harness reports per-player time-to-match (min/mean/max) alongside the aggregate p50/p95/p99.
 

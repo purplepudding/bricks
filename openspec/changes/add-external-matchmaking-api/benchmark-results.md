@@ -25,9 +25,17 @@ records the measured evidence and the qualitative implementer-burden scores.
   pool version lag at decision time (worker pool version minus the last
   version pushed to the service).
 - Runner: `matchmaking/cmd/external-benchmark/`. Load profile per D7: fixed
-  player count, fixed arrival rate, `match_size` 2. The runner also accepts
-  a simulated external-service response delay (`-delay-min`/`-delay-max`),
-  exercised in Profile 4.
+  player count, fixed arrival rate, `match_size` 2 (D9 supersedes this for
+  the fleet profiles: `-match-size` 12). The runner also accepts a simulated
+  external-service response delay (`-delay-min`/`-delay-max`), exercised in
+  Profiles 4 and 6.
+- From Profile 6 on, the **fleet is the core design** (D9): every pattern
+  runs under N=3 independent matchmaker instances sharing one player queue
+  and one common match pool. Runs end at **quiescence** (shared queue empty,
+  nothing in flight, held across two 5ms ticks) instead of burning the run
+  timeout, and report `Stranded` (players seated in incomplete matches that
+  never published); the accounting identity is
+  `Matched + Stranded + dropped + still-waiting = Players`.
 
 ## Results
 
@@ -245,6 +253,14 @@ variance.
 
 ## Profile 5 — fleet: 3 independent matchmaker instances, one shared pool
 
+> **Superseded framing (see Profile 6).** This profile treated the fleet as a
+> fifth pattern alongside A1/A2/B/C single-instance runs. The fleet is now the
+> *core design* every pattern runs under (D9), and the standalone "Fleet" row
+> is gone. The fleet-row numbers below also predate the quiescence end and the
+> `Stranded` metric: the 30s wall / 15.6 matched/s delay row measured the
+> stranded tail waiting out the run timeout, not throughput. Profile 6
+> re-measures everything under the corrected framing.
+
 The profiles so far run one worker against one external service. The fleet
 pattern simulates real-world external matchmaking: **3 independent
 matchmaker instances** — each a real worker + A2 service replica with its
@@ -329,6 +345,148 @@ Little's-law equivalent split across the fleet).
   collision counts vary run to run; the numbers above are one run each.
 - Same loaded-host caveat as Profiles 3–4 (~21 of 32 cores busy);
   comparisons are same-host.
+
+## Profile 6 — fleet as the core: every interface, quiescence end, higher concurrency
+
+Two structural changes since Profile 5, then the measurements.
+
+**Fleet is the core design (D9).** A1, A2, B and C are the interface between
+the core code and the external service — the decider adapter each of the 3
+fleet instances holds — not different matchmakers. Every pattern in this
+profile runs under the same fleet: 3 independent workers (real guardrail +
+dispatcher), one shared player queue, one common match pool, uuid match ids.
+The benchmark measures the interface, not the match policy.
+
+**Quiescence end + `Stranded` metric.** Profile 5's fleet delay row (468/480
+at 15.6/s over a 30s wall) was a timeout-burn artifact: the stranded tail
+waited out the full run timeout. Diagnosis found the stranding is a property
+of the stale-view design — under concurrency the first in-flight wave all
+snapshots an empty pool, the service opens scattered one-player matches, and
+a partial match that never fills never publishes. The stranded players are
+seated but unreachable, so waiting longer cannot match them. The runner now
+ends a run at **quiescence** (queue empty, nothing in flight, held across two
+5ms ticks) and reports `Stranded` explicitly. This required a real fix:
+accepted players and pool-rejected players were never unmarked from the
+worker's `inFlight` map (field doc: "dequeued players awaiting a decision"),
+so quiescence could never be observed; both paths now release the claim.
+Every run's accounting identity closes:
+`Matched + Stranded + dropped (+ still-waiting) = Players`.
+
+Load: 480 players @ 1,200/s, match_size 12, fleet ×3, 30s timeout for 6a/6b
+(same config as Profile 5's delay run); 6c raises per-instance concurrency to
+256; 6d scales the rate to 7,200/s (2,400 players) and compares c64 vs c256
+to measure the concurrency-bound regime. Little's law: in-flight demand =
+rate × mean service time (~100ms with the 50–150ms delay); cap = 3 ×
+concurrency. Commands: `6a` control (c16, no delay); `6b` delay (c64); `6c`
+delay (c256); `6d` 2,400 @ 7,200/s with delay at c64 and c256.
+
+### 6a control — no delay (concurrency 16/instance)
+
+| Pattern | Matched | Stranded | Matched/sec | Wall | p50 | p95 | p99 | Req/player | Bytes/player | Rejections | TTM min/mean/max |
+|---------|---------|----------|-------------|------|-----|-----|-----|------------|--------------|------------|------------------|
+| A1 | 480/480 | 0 | 925.7 | 519ms | 8.33ms | 31.3ms | 36.5ms | 2.27 | 11,386 | capacity=94 (0.20) | 344µs / 11.3ms / 40.9ms |
+| A2 | 468/480 | 12 | 885.7 | 528ms | 6.98ms | 17.4ms | 35.2ms | 1.05 | 11,459 | capacity=25 (0.05) | 423µs / 7.8ms / 38.7ms |
+| B  | 480/480 | 0 | 817.2 | 587ms | 14.5ms | 42.9ms | 53.9ms | 0.31 | 3,393 | capacity=120 (0.25) | 529µs / 18.1ms / 67.6ms |
+| C  | 480/480 | 0 | 900.0 | 533ms | 6.84ms | 15.0ms | 26.2ms | 2.05 | 11,152 | capacity=13 (0.03) | 284µs / 7.5ms / 40.3ms |
+
+### 6b delay (50–150ms) @ concurrency 64/instance
+
+| Pattern | Matched | Stranded | Matched/sec | Wall | p50 | p95 | p99 | Req/player | Bytes/player | Rejections | TTM min/mean/max |
+|---------|---------|----------|-------------|------|-----|-----|-----|------------|--------------|------------|------------------|
+| A1 | 468/480 | 12 | 656.5 | 713ms | 111.0ms | 230.3ms | 284.1ms | 1.99 | 7,094 | capacity=56 (0.12) | 51.8ms / 120.5ms / 388.9ms |
+| A2 | 468/480 | 11 | 440.3 | 1.06s | 149.1ms | 403.9ms | 514.7ms | 1.70 | 13,248 | capacity=338 (0.70) | 53.2ms / 183.3ms / 626.2ms |
+| B  | 468/480 | 11 | 472.4 | 991ms | 157.8ms | 407.6ms | 566.1ms | 0.37 | 2,867 | capacity=317 (0.66) | 55.4ms / 190.3ms / 697.8ms |
+| C  | 468/480 | 12 | 633.0 | 739ms | 114.9ms | 211.1ms | 265.1ms | 1.98 | 7,168 | capacity=54 (0.11) | 52.4ms / 120.2ms / 315.5ms |
+
+Two players dropped at the retry cap (`player-226`, `player-103`); the other
+two patterns' identities close without drops (A2: 468+11+1, B: 468+11+1).
+Compare Profile 5's fleet delay row (468/480 at 15.6/s, 30s wall): same load,
+same matched count — but now every pattern finishes in ~0.7–1.1s and the
+matched/sec is honest.
+
+### 6c high-concurrency delay @ concurrency 256/instance (cap 768)
+
+| Pattern | Matched | Stranded | Matched/sec | Wall | p50 | p95 | p99 | Req/player | Bytes/player | Rejections |
+|---------|---------|----------|-------------|------|-----|-----|-----|------------|--------------|------------|
+| A1 | 468/480 | 12 | 657.0 | 712ms | 116.7ms | 208.3ms | 264.1ms | 1.96 | 6,780 | capacity=56 (0.12) |
+| A2 | 456/480 | 23 | 443.0 | 1.03s | 144.4ms | 397.2ms | 528.2ms | 1.77 | 13,759 | capacity=372 (0.78) |
+| B  | 468/480 | 12 | 442.4 | 1.06s | 152.8ms | 504.5ms | 600.3ms | 0.39 | 3,419 | capacity=327 (0.68) |
+| C  | 456/480 | 24 | 624.5 | 730ms | 113.1ms | 223.4ms | 279.7ms | 1.98 | 6,967 | capacity=58 (0.12) |
+
+Little's law: demand ≈ 1,200/s × 100ms ≈ 120 in-flight « cap 768, so the cap
+does not bind — throughput is essentially identical to 6b (A1 657.0 vs 656.5;
+C 624.5 vs 633.0). Raising the cap at a latency-bound profile changes
+nothing; the service's own response time is the ceiling.
+
+### 6d rate-scaled delay: 2,400 players @ 7,200/s — the concurrency-bound regime
+
+Demand ≈ 7,200/s × 100ms ≈ 720 in-flight. At c64 (cap 192) it exceeds the
+cap; at c256 (cap 768) it does not.
+
+| Pattern | c64 matched | c64 matched/sec | c64 p50 | c64 p99 | c64 drops | c256 matched | c256 matched/sec | c256 p50 | c256 p99 | c256 drops |
+|---------|-------------|-----------------|---------|---------|-----------|--------------|------------------|----------|----------|------------|
+| A1 | 2388/2400 | 863.3 | 632.7ms | 2.08s | 2 | 2388/2400 | 2343.7 | 124.4ms | 420.8ms | 0 |
+| A2 | 2376/2400 | 800.6 | 543.1ms | 2.07s | 13 | 2388/2400 | 1509.0 | 155.1ms | 708.2ms | 9 |
+| B  | 2388/2400 | 863.4 | 342.9ms | 1.42s | 8 | 2364/2400 | 1296.8 | 142.3ms | 552.9ms | 11 |
+| C  | 2388/2400 | 1144.4 | 379.7ms | 1.31s | 0 | 2388/2400 | 2269.3 | 120.3ms | 363.4ms | 0 |
+
+Full 6d detail (c64: walls 2.09–2.97s, capacity rates 0.40–0.80, bytes/player
+up to 89.8KB for A2; c256: walls 1.02–1.82s, capacity rates 0.29–0.75,
+stranded 3–25, A1 pool lag avg 1.89 / max 35). Every accounting identity
+closes: c64 A2 2376+11+13, B 2388+4+8; c256 A2 2388+3+9, B 2364+25+11 =
+2400.
+
+### Observations
+
+- **The fleet core fires capacity rejections under every interface, control
+  included.** Even with no delay at all (6a), the 3 instances racing for the
+  last seat of a match produced 13–120 capacity rejections per pattern (rate
+  0.03–0.25) — the guardrail's capacity rejection *is* the fleet's seat
+  arbitration signal, and every loser still matched via retry. The interface
+  differences survive the fleet core unchanged: B remains cheapest in
+  bytes/requests (0.31–0.39 req/player, ~3KB), C pipelines, A2 stays
+  stateless (1.00–1.77 req/player).
+- **Quiescence end makes the delay measurements fair.** Every Pattern 6 run
+  ends in 0.7–2.8s instead of burning a 30s timeout on the stranded tail, so
+  matched/sec is now a real throughput number (440–925/s at 1,200/s arrival).
+  The old Profile 5 fleet row's 15.6/s was an artifact, not a ceiling.
+- **Stranding is stochastic, not pattern-specific.** 6a: only A2 stranded 12;
+  6b: all four stranded 11–12; 6c: A2/C stranded 23–24 while A1/B stranded
+  12. Same fleet core, same load — the difference is the race interleaving of
+  that one run. Early-publishing partial matches after a match-age timeout is
+  the production remedy (tasks.md follow-up); the benchmark measures the
+  stranding rather than papering over it.
+- **Concurrency binds only when in-flight demand exceeds the cap.** 6b vs 6c
+  (demand ~120 « both caps): identical throughput — the cap is inert when
+  latency-bound. 6d (demand ~720): at c64 the cap binds — throughput 800–
+  1144/s « 7,200/s demand, p99 ~2.1s, wall 2.1–3.0s of backlog drain; at
+  c256 it does not — throughput jumps 2–3× (1,297–2,344/s), p50 drops
+  633ms→124ms (A1), wall ≈ arrival window + drain. Sizing dispatcher
+  concurrency against the service's stale window (rate × latency) is the
+  lever; above that, extra concurrency buys nothing.
+- **Retry-cap drops are the price of stale-view churn, and they do not shrink
+  with concurrency.** 6d drops: 2/13/8/0 at c64 vs 0/9/11/0 at c256 —
+  comparable totals (~20–23 per run), stochastic per pattern. A player drops
+  when it loses the seat race 3 times (`defaultMaxRetries`), and the churn
+  comes from the fleet core + delay, not from the cap size. What concurrency
+  buys is throughput and latency, not fewer drops.
+- **Bytes/player grows with backlog.** A2: 13.2KB/player at 6b, 74.0KB at
+  6d-c256, 89.8KB at 6d-c64 — the pool-as-truth snapshot ships every open and
+  completed match, so under backlog the open-match set (and every snapshot)
+  grows. B stays ~2.9–11.9KB (batch amortization). This is the pool-as-truth
+  price measured at scale, consistent with Profile 5's 11–14KB.
+
+### Caveats
+
+- Same loaded-host caveat as Profiles 3–5 (~21 of 32 cores busy); comparisons
+  are same-host. Exact collision/stranded/drop counts vary run to run; each
+  table is one run.
+- The delay simulates submission-response latency only; pool sync channels
+  are excluded by design.
+- Player counts divide evenly by match_size 12; a structural remainder strands
+  (now cheaply — quiescence ends the run instead of burning the timeout).
+- `bufconn`, single process; the winner-integration change revalidates over
+  the real deployment.
 
 ## Qualitative implementer-burden scores (task 4.3)
 
