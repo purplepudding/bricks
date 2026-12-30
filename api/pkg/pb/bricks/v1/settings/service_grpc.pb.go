@@ -19,8 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ServiceSettingsService_GetServiceSettings_FullMethodName = "/bricks.v1.settings.ServiceSettingsService/GetServiceSettings"
-	ServiceSettingsService_SetServiceSettings_FullMethodName = "/bricks.v1.settings.ServiceSettingsService/SetServiceSettings"
+	ServiceSettingsService_GetServiceSettings_FullMethodName   = "/bricks.v1.settings.ServiceSettingsService/GetServiceSettings"
+	ServiceSettingsService_SetServiceSettings_FullMethodName   = "/bricks.v1.settings.ServiceSettingsService/SetServiceSettings"
+	ServiceSettingsService_WatchServiceSettings_FullMethodName = "/bricks.v1.settings.ServiceSettingsService/WatchServiceSettings"
 )
 
 // ServiceSettingsServiceClient is the client API for ServiceSettingsService service.
@@ -29,6 +30,11 @@ const (
 type ServiceSettingsServiceClient interface {
 	GetServiceSettings(ctx context.Context, in *GetServiceSettingsRequest, opts ...grpc.CallOption) (*GetServiceSettingsResponse, error)
 	SetServiceSettings(ctx context.Context, in *SetServiceSettingsRequest, opts ...grpc.CallOption) (*SetServiceSettingsResponse, error)
+	// WatchServiceSettings streams the service's settings changes: the full
+	// current state on connect and a full-map event on every change. The
+	// stream is self-healing: a watcher that reconnects after a break receives
+	// a fresh full state, so changes during the break are never lost.
+	WatchServiceSettings(ctx context.Context, in *WatchServiceSettingsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchServiceSettingsResponse], error)
 }
 
 type serviceSettingsServiceClient struct {
@@ -59,12 +65,36 @@ func (c *serviceSettingsServiceClient) SetServiceSettings(ctx context.Context, i
 	return out, nil
 }
 
+func (c *serviceSettingsServiceClient) WatchServiceSettings(ctx context.Context, in *WatchServiceSettingsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchServiceSettingsResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &ServiceSettingsService_ServiceDesc.Streams[0], ServiceSettingsService_WatchServiceSettings_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchServiceSettingsRequest, WatchServiceSettingsResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ServiceSettingsService_WatchServiceSettingsClient = grpc.ServerStreamingClient[WatchServiceSettingsResponse]
+
 // ServiceSettingsServiceServer is the server API for ServiceSettingsService service.
 // All implementations must embed UnimplementedServiceSettingsServiceServer
 // for forward compatibility.
 type ServiceSettingsServiceServer interface {
 	GetServiceSettings(context.Context, *GetServiceSettingsRequest) (*GetServiceSettingsResponse, error)
 	SetServiceSettings(context.Context, *SetServiceSettingsRequest) (*SetServiceSettingsResponse, error)
+	// WatchServiceSettings streams the service's settings changes: the full
+	// current state on connect and a full-map event on every change. The
+	// stream is self-healing: a watcher that reconnects after a break receives
+	// a fresh full state, so changes during the break are never lost.
+	WatchServiceSettings(*WatchServiceSettingsRequest, grpc.ServerStreamingServer[WatchServiceSettingsResponse]) error
 	mustEmbedUnimplementedServiceSettingsServiceServer()
 }
 
@@ -80,6 +110,9 @@ func (UnimplementedServiceSettingsServiceServer) GetServiceSettings(context.Cont
 }
 func (UnimplementedServiceSettingsServiceServer) SetServiceSettings(context.Context, *SetServiceSettingsRequest) (*SetServiceSettingsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetServiceSettings not implemented")
+}
+func (UnimplementedServiceSettingsServiceServer) WatchServiceSettings(*WatchServiceSettingsRequest, grpc.ServerStreamingServer[WatchServiceSettingsResponse]) error {
+	return status.Error(codes.Unimplemented, "method WatchServiceSettings not implemented")
 }
 func (UnimplementedServiceSettingsServiceServer) mustEmbedUnimplementedServiceSettingsServiceServer() {
 }
@@ -139,6 +172,17 @@ func _ServiceSettingsService_SetServiceSettings_Handler(srv interface{}, ctx con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ServiceSettingsService_WatchServiceSettings_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchServiceSettingsRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(ServiceSettingsServiceServer).WatchServiceSettings(m, &grpc.GenericServerStream[WatchServiceSettingsRequest, WatchServiceSettingsResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ServiceSettingsService_WatchServiceSettingsServer = grpc.ServerStreamingServer[WatchServiceSettingsResponse]
+
 // ServiceSettingsService_ServiceDesc is the grpc.ServiceDesc for ServiceSettingsService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -155,6 +199,12 @@ var ServiceSettingsService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ServiceSettingsService_SetServiceSettings_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "WatchServiceSettings",
+			Handler:       _ServiceSettingsService_WatchServiceSettings_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "bricks/v1/settings/service.proto",
 }

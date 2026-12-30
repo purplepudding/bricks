@@ -20,7 +20,28 @@ message SetServiceSettingsRequest {
 message SetServiceSettingsResponse {
 }
 
+// WatchServiceSettingsRequest names the service whose settings changes the
+// caller watches.
+message WatchServiceSettingsRequest {
+  string service = 1;
+}
+
+// WatchServiceSettingsResponse carries the watched service's full current
+// settings map. Every event on the stream carries the full map — the first
+// event on connect is the full current state, each subsequent change produces
+// one full-map event, and a reconnect produces a fresh full state — so a
+// watcher converges on the latest settings without diff or resume
+// bookkeeping.
+message WatchServiceSettingsResponse {
+  map<string, google.protobuf.Value> settings = 1;
+}
+
 service ServiceSettingsService {
   rpc GetServiceSettings(GetServiceSettingsRequest) returns (GetServiceSettingsResponse) {}
   rpc SetServiceSettings(SetServiceSettingsRequest) returns (SetServiceSettingsResponse) {}
+  // WatchServiceSettings streams the service's settings changes: the full
+  // current state on connect and a full-map event on every change. The
+  // stream is self-healing: a watcher that reconnects after a break receives
+  // a fresh full state, so changes during the break are never lost.
+  rpc WatchServiceSettings(WatchServiceSettingsRequest) returns (stream WatchServiceSettingsResponse) {}
 }

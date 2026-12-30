@@ -198,6 +198,102 @@ func (*SetServiceSettingsResponse) Descriptor() ([]byte, []int) {
 	return file_bricks_v1_settings_service_proto_rawDescGZIP(), []int{3}
 }
 
+// WatchServiceSettingsRequest names the service whose settings changes the
+// caller watches.
+type WatchServiceSettingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Service       string                 `protobuf:"bytes,1,opt,name=service,proto3" json:"service,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchServiceSettingsRequest) Reset() {
+	*x = WatchServiceSettingsRequest{}
+	mi := &file_bricks_v1_settings_service_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchServiceSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchServiceSettingsRequest) ProtoMessage() {}
+
+func (x *WatchServiceSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bricks_v1_settings_service_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchServiceSettingsRequest.ProtoReflect.Descriptor instead.
+func (*WatchServiceSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_bricks_v1_settings_service_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *WatchServiceSettingsRequest) GetService() string {
+	if x != nil {
+		return x.Service
+	}
+	return ""
+}
+
+// WatchServiceSettingsResponse carries the watched service's full current
+// settings map. Every event on the stream carries the full map — the first
+// event on connect is the full current state, each subsequent change produces
+// one full-map event, and a reconnect produces a fresh full state — so a
+// watcher converges on the latest settings without diff or resume
+// bookkeeping.
+type WatchServiceSettingsResponse struct {
+	state         protoimpl.MessageState     `protogen:"open.v1"`
+	Settings      map[string]*structpb.Value `protobuf:"bytes,1,rep,name=settings,proto3" json:"settings,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchServiceSettingsResponse) Reset() {
+	*x = WatchServiceSettingsResponse{}
+	mi := &file_bricks_v1_settings_service_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchServiceSettingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchServiceSettingsResponse) ProtoMessage() {}
+
+func (x *WatchServiceSettingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bricks_v1_settings_service_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchServiceSettingsResponse.ProtoReflect.Descriptor instead.
+func (*WatchServiceSettingsResponse) Descriptor() ([]byte, []int) {
+	return file_bricks_v1_settings_service_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *WatchServiceSettingsResponse) GetSettings() map[string]*structpb.Value {
+	if x != nil {
+		return x.Settings
+	}
+	return nil
+}
+
 var File_bricks_v1_settings_service_proto protoreflect.FileDescriptor
 
 const file_bricks_v1_settings_service_proto_rawDesc = "" +
@@ -216,10 +312,18 @@ const file_bricks_v1_settings_service_proto_rawDesc = "" +
 	"\rSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12,\n" +
 	"\x05value\x18\x02 \x01(\v2\x16.google.protobuf.ValueR\x05value:\x028\x01\"\x1c\n" +
-	"\x1aSetServiceSettingsResponse2\x86\x02\n" +
+	"\x1aSetServiceSettingsResponse\"7\n" +
+	"\x1bWatchServiceSettingsRequest\x12\x18\n" +
+	"\aservice\x18\x01 \x01(\tR\aservice\"\xcf\x01\n" +
+	"\x1cWatchServiceSettingsResponse\x12Z\n" +
+	"\bsettings\x18\x01 \x03(\v2>.bricks.v1.settings.WatchServiceSettingsResponse.SettingsEntryR\bsettings\x1aS\n" +
+	"\rSettingsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12,\n" +
+	"\x05value\x18\x02 \x01(\v2\x16.google.protobuf.ValueR\x05value:\x028\x012\x85\x03\n" +
 	"\x16ServiceSettingsService\x12u\n" +
 	"\x12GetServiceSettings\x12-.bricks.v1.settings.GetServiceSettingsRequest\x1a..bricks.v1.settings.GetServiceSettingsResponse\"\x00\x12u\n" +
-	"\x12SetServiceSettings\x12-.bricks.v1.settings.SetServiceSettingsRequest\x1a..bricks.v1.settings.SetServiceSettingsResponse\"\x00B\xcf\x01\n" +
+	"\x12SetServiceSettings\x12-.bricks.v1.settings.SetServiceSettingsRequest\x1a..bricks.v1.settings.SetServiceSettingsResponse\"\x00\x12}\n" +
+	"\x14WatchServiceSettings\x12/.bricks.v1.settings.WatchServiceSettingsRequest\x1a0.bricks.v1.settings.WatchServiceSettingsResponse\"\x000\x01B\xcf\x01\n" +
 	"\x16com.bricks.v1.settingsB\fServiceProtoP\x01Z=github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/settings\xa2\x02\x03BVS\xaa\x02\x12Bricks.V1.Settings\xca\x02\x12Bricks\\V1\\Settings\xe2\x02\x1eBricks\\V1\\Settings\\GPBMetadata\xea\x02\x14Bricks::V1::Settingsb\x06proto3"
 
 var (
@@ -234,30 +338,37 @@ func file_bricks_v1_settings_service_proto_rawDescGZIP() []byte {
 	return file_bricks_v1_settings_service_proto_rawDescData
 }
 
-var file_bricks_v1_settings_service_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_bricks_v1_settings_service_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_bricks_v1_settings_service_proto_goTypes = []any{
-	(*GetServiceSettingsRequest)(nil),  // 0: bricks.v1.settings.GetServiceSettingsRequest
-	(*GetServiceSettingsResponse)(nil), // 1: bricks.v1.settings.GetServiceSettingsResponse
-	(*SetServiceSettingsRequest)(nil),  // 2: bricks.v1.settings.SetServiceSettingsRequest
-	(*SetServiceSettingsResponse)(nil), // 3: bricks.v1.settings.SetServiceSettingsResponse
-	nil,                                // 4: bricks.v1.settings.GetServiceSettingsResponse.SettingsEntry
-	nil,                                // 5: bricks.v1.settings.SetServiceSettingsRequest.SettingsEntry
-	(*structpb.Value)(nil),             // 6: google.protobuf.Value
+	(*GetServiceSettingsRequest)(nil),    // 0: bricks.v1.settings.GetServiceSettingsRequest
+	(*GetServiceSettingsResponse)(nil),   // 1: bricks.v1.settings.GetServiceSettingsResponse
+	(*SetServiceSettingsRequest)(nil),    // 2: bricks.v1.settings.SetServiceSettingsRequest
+	(*SetServiceSettingsResponse)(nil),   // 3: bricks.v1.settings.SetServiceSettingsResponse
+	(*WatchServiceSettingsRequest)(nil),  // 4: bricks.v1.settings.WatchServiceSettingsRequest
+	(*WatchServiceSettingsResponse)(nil), // 5: bricks.v1.settings.WatchServiceSettingsResponse
+	nil,                                  // 6: bricks.v1.settings.GetServiceSettingsResponse.SettingsEntry
+	nil,                                  // 7: bricks.v1.settings.SetServiceSettingsRequest.SettingsEntry
+	nil,                                  // 8: bricks.v1.settings.WatchServiceSettingsResponse.SettingsEntry
+	(*structpb.Value)(nil),               // 9: google.protobuf.Value
 }
 var file_bricks_v1_settings_service_proto_depIdxs = []int32{
-	4, // 0: bricks.v1.settings.GetServiceSettingsResponse.settings:type_name -> bricks.v1.settings.GetServiceSettingsResponse.SettingsEntry
-	5, // 1: bricks.v1.settings.SetServiceSettingsRequest.settings:type_name -> bricks.v1.settings.SetServiceSettingsRequest.SettingsEntry
-	6, // 2: bricks.v1.settings.GetServiceSettingsResponse.SettingsEntry.value:type_name -> google.protobuf.Value
-	6, // 3: bricks.v1.settings.SetServiceSettingsRequest.SettingsEntry.value:type_name -> google.protobuf.Value
-	0, // 4: bricks.v1.settings.ServiceSettingsService.GetServiceSettings:input_type -> bricks.v1.settings.GetServiceSettingsRequest
-	2, // 5: bricks.v1.settings.ServiceSettingsService.SetServiceSettings:input_type -> bricks.v1.settings.SetServiceSettingsRequest
-	1, // 6: bricks.v1.settings.ServiceSettingsService.GetServiceSettings:output_type -> bricks.v1.settings.GetServiceSettingsResponse
-	3, // 7: bricks.v1.settings.ServiceSettingsService.SetServiceSettings:output_type -> bricks.v1.settings.SetServiceSettingsResponse
-	6, // [6:8] is the sub-list for method output_type
-	4, // [4:6] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	6, // 0: bricks.v1.settings.GetServiceSettingsResponse.settings:type_name -> bricks.v1.settings.GetServiceSettingsResponse.SettingsEntry
+	7, // 1: bricks.v1.settings.SetServiceSettingsRequest.settings:type_name -> bricks.v1.settings.SetServiceSettingsRequest.SettingsEntry
+	8, // 2: bricks.v1.settings.WatchServiceSettingsResponse.settings:type_name -> bricks.v1.settings.WatchServiceSettingsResponse.SettingsEntry
+	9, // 3: bricks.v1.settings.GetServiceSettingsResponse.SettingsEntry.value:type_name -> google.protobuf.Value
+	9, // 4: bricks.v1.settings.SetServiceSettingsRequest.SettingsEntry.value:type_name -> google.protobuf.Value
+	9, // 5: bricks.v1.settings.WatchServiceSettingsResponse.SettingsEntry.value:type_name -> google.protobuf.Value
+	0, // 6: bricks.v1.settings.ServiceSettingsService.GetServiceSettings:input_type -> bricks.v1.settings.GetServiceSettingsRequest
+	2, // 7: bricks.v1.settings.ServiceSettingsService.SetServiceSettings:input_type -> bricks.v1.settings.SetServiceSettingsRequest
+	4, // 8: bricks.v1.settings.ServiceSettingsService.WatchServiceSettings:input_type -> bricks.v1.settings.WatchServiceSettingsRequest
+	1, // 9: bricks.v1.settings.ServiceSettingsService.GetServiceSettings:output_type -> bricks.v1.settings.GetServiceSettingsResponse
+	3, // 10: bricks.v1.settings.ServiceSettingsService.SetServiceSettings:output_type -> bricks.v1.settings.SetServiceSettingsResponse
+	5, // 11: bricks.v1.settings.ServiceSettingsService.WatchServiceSettings:output_type -> bricks.v1.settings.WatchServiceSettingsResponse
+	9, // [9:12] is the sub-list for method output_type
+	6, // [6:9] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_bricks_v1_settings_service_proto_init() }
@@ -271,7 +382,7 @@ func file_bricks_v1_settings_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bricks_v1_settings_service_proto_rawDesc), len(file_bricks_v1_settings_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
