@@ -53,3 +53,12 @@ dev overlay. Data services (`matchmaking`, `persistence`, `settings`) run their 
 - Each service has its own image tag (`v0.24.4` in `dev`, `:latest` locally) and its own observability config.
 - Build/publish is per-service in the GitHub Actions matrix (`auth`, `gateway`, `item`, `matchmaking`, `persistence`,
   `settings`, `monolith`), each built with `ko` for amd64/arm64.
+
+## External Matchmaking
+
+The matchmaking worker can delegate match resolution to an external service: Bricks sends each waiting
+player's collected information over a unary RPC and keeps the service's view of the open match pool fresh
+by pushing pool snapshots over a client-streaming synchronization RPC, validating every proposed match
+update before accepting it. The contract is implemented by third parties; the full implementer guide —
+contract surface, stream lifecycle, validation, failure handling, and observability expectations — lives
+in [docs/external-matchmaking.md](external-matchmaking.md).

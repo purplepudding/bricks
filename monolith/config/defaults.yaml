@@ -1,5 +1,5 @@
 name: monolith
-observabilityEnabled: true
+observabilityenabled: true
 
 gateway:
   servingAddr: ":8080"

@@ -7,35 +7,34 @@ import (
 	"github.com/purplepudding/bricks/matchmaking/internal/worker"
 )
 
-// FleetInstance bundles one matchmaker instance's decider adapter and its
+// FleetInstance bundles one matchmaker instance's decider and its
 // wire-traffic counters for a fleet run. Each instance is an independent
 // matchmaker: its own decision core (and possibly-stale pool view), its own
 // guardrail state, and its own connection to the reference service. The fleet
-// is the core design every wire pattern runs under (D9): instances differ
-// only in the interface they use to reach the external service — the decider
-// adapter each one holds.
+// is the core design every run executes under: instances differ only in the
+// decider each one holds.
 type FleetInstance struct {
 	Decider worker.MatchDecider
 	Stats   StatsSource
 }
 
-// RunFleet is the core driver of the benchmark: every wire pattern (A1, A2,
-// B, C) runs under it. It drives a fleet of independent matchmaker instances
-// over one shared player queue and one common match pool: every instance
-// pulls from the same queue and proposes matches independently, and the
-// common pool arbitrates seat claims atomically. When instances race for the
-// last seat of a match, the pool seats the first proposal and rejects the
-// other — the seat was claimed first — and the rejected player is returned to
-// the matchmaking queue under the worker's existing retry semantics
-// (re-enqueue preserving CreatedAt, per-worker cap, then dropped as timed
-// out; the per-worker caps mean a player can retry more across instances).
-// Completed matches stay in the pool so stale views can see they are full
-// instead of opening stray one-player matches.
+// RunFleet is the core driver of the benchmark. It drives a fleet of
+// independent matchmaker instances over one shared player queue and one
+// common match pool: every instance pulls from the same queue and proposes
+// matches independently, and the common pool arbitrates seat claims
+// atomically. When instances race for the last seat of a match, the pool
+// seats the first proposal and rejects the other — the seat was claimed
+// first — and the rejected player is returned to the matchmaking queue under
+// the worker's existing retry semantics (re-enqueue preserving CreatedAt,
+// per-worker cap, then dropped as timed out; the per-worker caps mean a
+// player can retry more across instances). Completed matches stay in the
+// pool so stale views can see they are full instead of opening stray
+// one-player matches.
 //
-// The metric set is the per-pattern one (Result); wire traffic and guardrail
-// rejections are summed across instances, and adapters that report pool
-// version lag (A1) are aggregated across the fleet. The load profile is
-// shared: one queue, one arrival generator.
+// The metric set is Result; wire traffic and guardrail rejections are summed
+// across instances, and deciders that report pool version lag are aggregated
+// across the fleet. The load profile is shared: one queue, one arrival
+// generator.
 //
 // A finite run can end with stranded players — seated in incomplete matches
 // that never publish because concurrent decisions on stale pool views
@@ -113,9 +112,9 @@ func RunFleet(ctx context.Context, cfg Config, instances []FleetInstance) (*Resu
 		bytes += inst.Stats.Bytes()
 	}
 
-	// Adapters that decide against an asynchronously synced pool view (A1)
-	// report the version lag at decision time; aggregate across instances
-	// (unweighted mean of the per-instance means, worst instance's max).
+	// Deciders that decide against an asynchronously synced pool view report
+	// the version lag at decision time; aggregate across instances (unweighted
+	// mean of the per-instance means, worst instance's max).
 	var lagAvg float64
 	var lagMax uint64
 	var lagCount int

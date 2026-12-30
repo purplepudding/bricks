@@ -30,6 +30,6 @@
 
 ## Workflow follow-up
 
-- Winner selection happens after the benchmark results are recorded; it is not part of this change.
-- Winner integration (pruning the proto tree to the winning shape, production decider wiring, external-service config/deploy) is a follow-up OpenSpec change. The fleet is no longer an optional pattern — it is the benchmark's core design and every pattern runs under it (D9); Profile 6 validated the fleet core across all four interfaces, including the concurrency-bound regime. That follow-up should also carry: early-publishing partial matches after a match-age timeout (the production remedy for the stranded tail D9 now measures), guardrail map cleanup in the long-running worker (`seated`/`retries` accumulate for the run's lifetime), and dispatcher-concurrency sizing against the service's stale window.
-- Archive this change once the results are reviewed and the follow-up change is proposed.
+- Winner selection: done — A1, recorded in design.md Outcome. It was never part of this change.
+- Winner integration (prune to A1 + rename, production decider wiring, implementer docs, observability) is the follow-up change `integrate-external-matchmaking-a1`. The fleet is no longer an optional pattern — it is the benchmark's core design and every pattern ran under it (D9); Profile 6 validated the fleet core across all four interfaces, including the concurrency-bound regime. That follow-up should also consider: early-publishing partial matches after a match-age timeout (the production remedy for the stranded tail D9 now measures), guardrail map cleanup in the long-running worker (`seated`/`retries` accumulate for the run's lifetime), and dispatcher-concurrency sizing against the service's stale window.
+- Archive this change once `integrate-external-matchmaking-a1` is proposed.

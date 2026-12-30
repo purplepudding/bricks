@@ -1,6 +1,6 @@
 name: gateway
 servingAddr: ":8080"
-observabilityEnabled: true
+observabilityenabled: true
 
 auth:
   servingAddr: "auth:80"

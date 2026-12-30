@@ -117,6 +117,20 @@ This supersedes D7's `match_size` 2 default: `-match-size` (default 12) applies 
 4. Run benchmarks across all four shapes; record results (working notes file in the change directory, not an OpenSpec artifact).
 5. Winner selection and integration happen in a follow-up change: prune the proto tree to the winner, production decider wiring, external-service config/deploy.
 
+## Outcome
+
+Winner selected 2026-12-29: **A1** (unary `SubmitPlayer` + client-streaming
+`SyncPool`). Evidence: benchmark-results.md Profiles 4 and 6e — under
+realistic decision latency A1 leads on throughput and tail latency (the
+stale-window advantage: fleet collision rate 0.03–0.06 vs 0.66–0.70 for
+request-carried-pool shapes, and retry cost compounds with delay), the sync
+stream heals on break where C's session fails every in-flight submission, and
+implementer burden is mid-pack. A2/B are simpler and cheaper per player but
+degrade under delay; C carries the most lifecycle complexity. Winner
+integration — prune to A1, rename to `ExternalMatchmakingService`, production
+decider wiring, implementer docs, tracing/metrics — lands in the follow-up
+change `integrate-external-matchmaking-a1`.
+
 ## Open Questions
 
 - Final benchmark load-profile parameters (player count, arrival rate, concurrency ceiling) — defaults chosen during the spike; does not change the approach or task breakdown.

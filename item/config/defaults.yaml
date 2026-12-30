@@ -1,6 +1,6 @@
 name: item
 servingAddr: ":8080"
-observabilityEnabled: true
+observabilityenabled: true
 
 clients:
   nats:

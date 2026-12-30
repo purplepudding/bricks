@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/purplepudding/bricks"
 	"github.com/purplepudding/bricks/lib/clients/natscli"
 	"github.com/purplepudding/bricks/lib/config"
+	"github.com/purplepudding/bricks/lib/observability"
 	matchmakingcfg "github.com/purplepudding/bricks/matchmaking/config"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
 	"github.com/purplepudding/bricks/matchmaking/internal/worker"
+	"go.opentelemetry.io/otel"
 )
 
 func main() {
@@ -19,6 +23,18 @@ func main() {
 		slog.Error("failed to load config", "err", err)
 		return
 	}
+
+	// OTel export, gated by configuration and following the lib/microservice
+	// launcher pattern: when enabled, the tracer and meter providers are
+	// installed globally — the worker, the decider, and the instrumented
+	// external dial all pick them up; when disabled, the global no-op
+	// providers keep every instrumentation path free.
+	shutdown, err := setupObservability(cfg)
+	if err != nil {
+		slog.Error("failed to enable observability export", "err", err)
+		return
+	}
+	defer shutdown()
 
 	// Create NATS bus
 	natsCfg := natscli.Config{URL: cfg.NATS.URL}
@@ -70,4 +86,25 @@ func main() {
 	if err := w.Run(ctx); err != nil {
 		slog.Error("worker exited", "err", err)
 	}
+}
+
+// setupObservability installs the OTel tracer and meter providers when the
+// configuration enables export, following the lib/microservice launcher
+// pattern, and returns a shutdown function for them. When export is disabled
+// nothing is installed and the returned shutdown is a no-op: the
+// instrumentation code paths run unconditionally and cost nothing.
+func setupObservability(cfg matchmakingcfg.Config) (func(), error) {
+	if !cfg.EnableObservability() {
+		return func() {}, nil
+	}
+	tp, mp, err := observability.EnableExport("matchmaking-worker", bricks.Version)
+	if err != nil {
+		return nil, fmt.Errorf("enable observability export: %w", err)
+	}
+	otel.SetTracerProvider(tp)
+	otel.SetMeterProvider(mp)
+	return func() {
+		_ = tp.Shutdown(context.Background())
+		_ = mp.Shutdown(context.Background())
+	}, nil
 }

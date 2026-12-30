@@ -18,32 +18,32 @@ import (
 	grpc "google.golang.org/grpc"
 )
 
-// MockExternalMatchmakingA1ServiceClient is a mock of ExternalMatchmakingA1ServiceClient interface.
-type MockExternalMatchmakingA1ServiceClient struct {
+// MockExternalMatchmakingSyncedPoolServiceClient is a mock of ExternalMatchmakingSyncedPoolServiceClient interface.
+type MockExternalMatchmakingSyncedPoolServiceClient struct {
 	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingA1ServiceClientMockRecorder
+	recorder *MockExternalMatchmakingSyncedPoolServiceClientMockRecorder
 	isgomock struct{}
 }
 
-// MockExternalMatchmakingA1ServiceClientMockRecorder is the mock recorder for MockExternalMatchmakingA1ServiceClient.
-type MockExternalMatchmakingA1ServiceClientMockRecorder struct {
-	mock *MockExternalMatchmakingA1ServiceClient
+// MockExternalMatchmakingSyncedPoolServiceClientMockRecorder is the mock recorder for MockExternalMatchmakingSyncedPoolServiceClient.
+type MockExternalMatchmakingSyncedPoolServiceClientMockRecorder struct {
+	mock *MockExternalMatchmakingSyncedPoolServiceClient
 }
 
-// NewMockExternalMatchmakingA1ServiceClient creates a new mock instance.
-func NewMockExternalMatchmakingA1ServiceClient(ctrl *gomock.Controller) *MockExternalMatchmakingA1ServiceClient {
-	mock := &MockExternalMatchmakingA1ServiceClient{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingA1ServiceClientMockRecorder{mock}
+// NewMockExternalMatchmakingSyncedPoolServiceClient creates a new mock instance.
+func NewMockExternalMatchmakingSyncedPoolServiceClient(ctrl *gomock.Controller) *MockExternalMatchmakingSyncedPoolServiceClient {
+	mock := &MockExternalMatchmakingSyncedPoolServiceClient{ctrl: ctrl}
+	mock.recorder = &MockExternalMatchmakingSyncedPoolServiceClientMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingA1ServiceClient) EXPECT() *MockExternalMatchmakingA1ServiceClientMockRecorder {
+func (m *MockExternalMatchmakingSyncedPoolServiceClient) EXPECT() *MockExternalMatchmakingSyncedPoolServiceClientMockRecorder {
 	return m.recorder
 }
 
 // SubmitPlayer mocks base method.
-func (m *MockExternalMatchmakingA1ServiceClient) SubmitPlayer(ctx context.Context, in *matchmaking.SubmitPlayerRequest, opts ...grpc.CallOption) (*matchmaking.SubmitPlayerResponse, error) {
+func (m *MockExternalMatchmakingSyncedPoolServiceClient) SubmitPlayer(ctx context.Context, in *matchmaking.SubmitPlayerRequest, opts ...grpc.CallOption) (*matchmaking.SubmitPlayerResponse, error) {
 	m.ctrl.T.Helper()
 	varargs := []any{ctx, in}
 	for _, a := range opts {
@@ -56,14 +56,14 @@ func (m *MockExternalMatchmakingA1ServiceClient) SubmitPlayer(ctx context.Contex
 }
 
 // SubmitPlayer indicates an expected call of SubmitPlayer.
-func (mr *MockExternalMatchmakingA1ServiceClientMockRecorder) SubmitPlayer(ctx, in any, opts ...any) *gomock.Call {
+func (mr *MockExternalMatchmakingSyncedPoolServiceClientMockRecorder) SubmitPlayer(ctx, in any, opts ...any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{ctx, in}, opts...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitPlayer", reflect.TypeOf((*MockExternalMatchmakingA1ServiceClient)(nil).SubmitPlayer), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitPlayer", reflect.TypeOf((*MockExternalMatchmakingSyncedPoolServiceClient)(nil).SubmitPlayer), varargs...)
 }
 
 // SyncPool mocks base method.
-func (m *MockExternalMatchmakingA1ServiceClient) SyncPool(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[matchmaking.SyncPoolRequest, matchmaking.SyncPoolResponse], error) {
+func (m *MockExternalMatchmakingSyncedPoolServiceClient) SyncPool(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[matchmaking.SyncPoolRequest, matchmaking.SyncPoolResponse], error) {
 	m.ctrl.T.Helper()
 	varargs := []any{ctx}
 	for _, a := range opts {
@@ -76,38 +76,38 @@ func (m *MockExternalMatchmakingA1ServiceClient) SyncPool(ctx context.Context, o
 }
 
 // SyncPool indicates an expected call of SyncPool.
-func (mr *MockExternalMatchmakingA1ServiceClientMockRecorder) SyncPool(ctx any, opts ...any) *gomock.Call {
+func (mr *MockExternalMatchmakingSyncedPoolServiceClientMockRecorder) SyncPool(ctx any, opts ...any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{ctx}, opts...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SyncPool", reflect.TypeOf((*MockExternalMatchmakingA1ServiceClient)(nil).SyncPool), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SyncPool", reflect.TypeOf((*MockExternalMatchmakingSyncedPoolServiceClient)(nil).SyncPool), varargs...)
 }
 
-// MockExternalMatchmakingA1ServiceServer is a mock of ExternalMatchmakingA1ServiceServer interface.
-type MockExternalMatchmakingA1ServiceServer struct {
+// MockExternalMatchmakingSyncedPoolServiceServer is a mock of ExternalMatchmakingSyncedPoolServiceServer interface.
+type MockExternalMatchmakingSyncedPoolServiceServer struct {
 	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingA1ServiceServerMockRecorder
+	recorder *MockExternalMatchmakingSyncedPoolServiceServerMockRecorder
 	isgomock struct{}
 }
 
-// MockExternalMatchmakingA1ServiceServerMockRecorder is the mock recorder for MockExternalMatchmakingA1ServiceServer.
-type MockExternalMatchmakingA1ServiceServerMockRecorder struct {
-	mock *MockExternalMatchmakingA1ServiceServer
+// MockExternalMatchmakingSyncedPoolServiceServerMockRecorder is the mock recorder for MockExternalMatchmakingSyncedPoolServiceServer.
+type MockExternalMatchmakingSyncedPoolServiceServerMockRecorder struct {
+	mock *MockExternalMatchmakingSyncedPoolServiceServer
 }
 
-// NewMockExternalMatchmakingA1ServiceServer creates a new mock instance.
-func NewMockExternalMatchmakingA1ServiceServer(ctrl *gomock.Controller) *MockExternalMatchmakingA1ServiceServer {
-	mock := &MockExternalMatchmakingA1ServiceServer{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingA1ServiceServerMockRecorder{mock}
+// NewMockExternalMatchmakingSyncedPoolServiceServer creates a new mock instance.
+func NewMockExternalMatchmakingSyncedPoolServiceServer(ctrl *gomock.Controller) *MockExternalMatchmakingSyncedPoolServiceServer {
+	mock := &MockExternalMatchmakingSyncedPoolServiceServer{ctrl: ctrl}
+	mock.recorder = &MockExternalMatchmakingSyncedPoolServiceServerMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingA1ServiceServer) EXPECT() *MockExternalMatchmakingA1ServiceServerMockRecorder {
+func (m *MockExternalMatchmakingSyncedPoolServiceServer) EXPECT() *MockExternalMatchmakingSyncedPoolServiceServerMockRecorder {
 	return m.recorder
 }
 
 // SubmitPlayer mocks base method.
-func (m *MockExternalMatchmakingA1ServiceServer) SubmitPlayer(arg0 context.Context, arg1 *matchmaking.SubmitPlayerRequest) (*matchmaking.SubmitPlayerResponse, error) {
+func (m *MockExternalMatchmakingSyncedPoolServiceServer) SubmitPlayer(arg0 context.Context, arg1 *matchmaking.SubmitPlayerRequest) (*matchmaking.SubmitPlayerResponse, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SubmitPlayer", arg0, arg1)
 	ret0, _ := ret[0].(*matchmaking.SubmitPlayerResponse)
@@ -116,13 +116,13 @@ func (m *MockExternalMatchmakingA1ServiceServer) SubmitPlayer(arg0 context.Conte
 }
 
 // SubmitPlayer indicates an expected call of SubmitPlayer.
-func (mr *MockExternalMatchmakingA1ServiceServerMockRecorder) SubmitPlayer(arg0, arg1 any) *gomock.Call {
+func (mr *MockExternalMatchmakingSyncedPoolServiceServerMockRecorder) SubmitPlayer(arg0, arg1 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitPlayer", reflect.TypeOf((*MockExternalMatchmakingA1ServiceServer)(nil).SubmitPlayer), arg0, arg1)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitPlayer", reflect.TypeOf((*MockExternalMatchmakingSyncedPoolServiceServer)(nil).SubmitPlayer), arg0, arg1)
 }
 
 // SyncPool mocks base method.
-func (m *MockExternalMatchmakingA1ServiceServer) SyncPool(arg0 grpc.ClientStreamingServer[matchmaking.SyncPoolRequest, matchmaking.SyncPoolResponse]) error {
+func (m *MockExternalMatchmakingSyncedPoolServiceServer) SyncPool(arg0 grpc.ClientStreamingServer[matchmaking.SyncPoolRequest, matchmaking.SyncPoolResponse]) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SyncPool", arg0)
 	ret0, _ := ret[0].(error)
@@ -130,447 +130,55 @@ func (m *MockExternalMatchmakingA1ServiceServer) SyncPool(arg0 grpc.ClientStream
 }
 
 // SyncPool indicates an expected call of SyncPool.
-func (mr *MockExternalMatchmakingA1ServiceServerMockRecorder) SyncPool(arg0 any) *gomock.Call {
+func (mr *MockExternalMatchmakingSyncedPoolServiceServerMockRecorder) SyncPool(arg0 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SyncPool", reflect.TypeOf((*MockExternalMatchmakingA1ServiceServer)(nil).SyncPool), arg0)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SyncPool", reflect.TypeOf((*MockExternalMatchmakingSyncedPoolServiceServer)(nil).SyncPool), arg0)
 }
 
-// mustEmbedUnimplementedExternalMatchmakingA1ServiceServer mocks base method.
-func (m *MockExternalMatchmakingA1ServiceServer) mustEmbedUnimplementedExternalMatchmakingA1ServiceServer() {
+// mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer mocks base method.
+func (m *MockExternalMatchmakingSyncedPoolServiceServer) mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer() {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingA1ServiceServer")
+	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer")
 }
 
-// mustEmbedUnimplementedExternalMatchmakingA1ServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingA1ServiceServer.
-func (mr *MockExternalMatchmakingA1ServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingA1ServiceServer() *gomock.Call {
+// mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer.
+func (mr *MockExternalMatchmakingSyncedPoolServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingA1ServiceServer", reflect.TypeOf((*MockExternalMatchmakingA1ServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingA1ServiceServer))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer", reflect.TypeOf((*MockExternalMatchmakingSyncedPoolServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer))
 }
 
-// MockUnsafeExternalMatchmakingA1ServiceServer is a mock of UnsafeExternalMatchmakingA1ServiceServer interface.
-type MockUnsafeExternalMatchmakingA1ServiceServer struct {
+// MockUnsafeExternalMatchmakingSyncedPoolServiceServer is a mock of UnsafeExternalMatchmakingSyncedPoolServiceServer interface.
+type MockUnsafeExternalMatchmakingSyncedPoolServiceServer struct {
 	ctrl     *gomock.Controller
-	recorder *MockUnsafeExternalMatchmakingA1ServiceServerMockRecorder
+	recorder *MockUnsafeExternalMatchmakingSyncedPoolServiceServerMockRecorder
 	isgomock struct{}
 }
 
-// MockUnsafeExternalMatchmakingA1ServiceServerMockRecorder is the mock recorder for MockUnsafeExternalMatchmakingA1ServiceServer.
-type MockUnsafeExternalMatchmakingA1ServiceServerMockRecorder struct {
-	mock *MockUnsafeExternalMatchmakingA1ServiceServer
+// MockUnsafeExternalMatchmakingSyncedPoolServiceServerMockRecorder is the mock recorder for MockUnsafeExternalMatchmakingSyncedPoolServiceServer.
+type MockUnsafeExternalMatchmakingSyncedPoolServiceServerMockRecorder struct {
+	mock *MockUnsafeExternalMatchmakingSyncedPoolServiceServer
 }
 
-// NewMockUnsafeExternalMatchmakingA1ServiceServer creates a new mock instance.
-func NewMockUnsafeExternalMatchmakingA1ServiceServer(ctrl *gomock.Controller) *MockUnsafeExternalMatchmakingA1ServiceServer {
-	mock := &MockUnsafeExternalMatchmakingA1ServiceServer{ctrl: ctrl}
-	mock.recorder = &MockUnsafeExternalMatchmakingA1ServiceServerMockRecorder{mock}
+// NewMockUnsafeExternalMatchmakingSyncedPoolServiceServer creates a new mock instance.
+func NewMockUnsafeExternalMatchmakingSyncedPoolServiceServer(ctrl *gomock.Controller) *MockUnsafeExternalMatchmakingSyncedPoolServiceServer {
+	mock := &MockUnsafeExternalMatchmakingSyncedPoolServiceServer{ctrl: ctrl}
+	mock.recorder = &MockUnsafeExternalMatchmakingSyncedPoolServiceServerMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockUnsafeExternalMatchmakingA1ServiceServer) EXPECT() *MockUnsafeExternalMatchmakingA1ServiceServerMockRecorder {
+func (m *MockUnsafeExternalMatchmakingSyncedPoolServiceServer) EXPECT() *MockUnsafeExternalMatchmakingSyncedPoolServiceServerMockRecorder {
 	return m.recorder
 }
 
-// mustEmbedUnimplementedExternalMatchmakingA1ServiceServer mocks base method.
-func (m *MockUnsafeExternalMatchmakingA1ServiceServer) mustEmbedUnimplementedExternalMatchmakingA1ServiceServer() {
+// mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer mocks base method.
+func (m *MockUnsafeExternalMatchmakingSyncedPoolServiceServer) mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer() {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingA1ServiceServer")
+	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer")
 }
 
-// mustEmbedUnimplementedExternalMatchmakingA1ServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingA1ServiceServer.
-func (mr *MockUnsafeExternalMatchmakingA1ServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingA1ServiceServer() *gomock.Call {
+// mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer.
+func (mr *MockUnsafeExternalMatchmakingSyncedPoolServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingA1ServiceServer", reflect.TypeOf((*MockUnsafeExternalMatchmakingA1ServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingA1ServiceServer))
-}
-
-// MockExternalMatchmakingA2ServiceClient is a mock of ExternalMatchmakingA2ServiceClient interface.
-type MockExternalMatchmakingA2ServiceClient struct {
-	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingA2ServiceClientMockRecorder
-	isgomock struct{}
-}
-
-// MockExternalMatchmakingA2ServiceClientMockRecorder is the mock recorder for MockExternalMatchmakingA2ServiceClient.
-type MockExternalMatchmakingA2ServiceClientMockRecorder struct {
-	mock *MockExternalMatchmakingA2ServiceClient
-}
-
-// NewMockExternalMatchmakingA2ServiceClient creates a new mock instance.
-func NewMockExternalMatchmakingA2ServiceClient(ctrl *gomock.Controller) *MockExternalMatchmakingA2ServiceClient {
-	mock := &MockExternalMatchmakingA2ServiceClient{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingA2ServiceClientMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingA2ServiceClient) EXPECT() *MockExternalMatchmakingA2ServiceClientMockRecorder {
-	return m.recorder
-}
-
-// SubmitPlayerWithPool mocks base method.
-func (m *MockExternalMatchmakingA2ServiceClient) SubmitPlayerWithPool(ctx context.Context, in *matchmaking.SubmitPlayerWithPoolRequest, opts ...grpc.CallOption) (*matchmaking.SubmitPlayerWithPoolResponse, error) {
-	m.ctrl.T.Helper()
-	varargs := []any{ctx, in}
-	for _, a := range opts {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "SubmitPlayerWithPool", varargs...)
-	ret0, _ := ret[0].(*matchmaking.SubmitPlayerWithPoolResponse)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// SubmitPlayerWithPool indicates an expected call of SubmitPlayerWithPool.
-func (mr *MockExternalMatchmakingA2ServiceClientMockRecorder) SubmitPlayerWithPool(ctx, in any, opts ...any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, in}, opts...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitPlayerWithPool", reflect.TypeOf((*MockExternalMatchmakingA2ServiceClient)(nil).SubmitPlayerWithPool), varargs...)
-}
-
-// MockExternalMatchmakingA2ServiceServer is a mock of ExternalMatchmakingA2ServiceServer interface.
-type MockExternalMatchmakingA2ServiceServer struct {
-	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingA2ServiceServerMockRecorder
-	isgomock struct{}
-}
-
-// MockExternalMatchmakingA2ServiceServerMockRecorder is the mock recorder for MockExternalMatchmakingA2ServiceServer.
-type MockExternalMatchmakingA2ServiceServerMockRecorder struct {
-	mock *MockExternalMatchmakingA2ServiceServer
-}
-
-// NewMockExternalMatchmakingA2ServiceServer creates a new mock instance.
-func NewMockExternalMatchmakingA2ServiceServer(ctrl *gomock.Controller) *MockExternalMatchmakingA2ServiceServer {
-	mock := &MockExternalMatchmakingA2ServiceServer{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingA2ServiceServerMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingA2ServiceServer) EXPECT() *MockExternalMatchmakingA2ServiceServerMockRecorder {
-	return m.recorder
-}
-
-// SubmitPlayerWithPool mocks base method.
-func (m *MockExternalMatchmakingA2ServiceServer) SubmitPlayerWithPool(arg0 context.Context, arg1 *matchmaking.SubmitPlayerWithPoolRequest) (*matchmaking.SubmitPlayerWithPoolResponse, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SubmitPlayerWithPool", arg0, arg1)
-	ret0, _ := ret[0].(*matchmaking.SubmitPlayerWithPoolResponse)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// SubmitPlayerWithPool indicates an expected call of SubmitPlayerWithPool.
-func (mr *MockExternalMatchmakingA2ServiceServerMockRecorder) SubmitPlayerWithPool(arg0, arg1 any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitPlayerWithPool", reflect.TypeOf((*MockExternalMatchmakingA2ServiceServer)(nil).SubmitPlayerWithPool), arg0, arg1)
-}
-
-// mustEmbedUnimplementedExternalMatchmakingA2ServiceServer mocks base method.
-func (m *MockExternalMatchmakingA2ServiceServer) mustEmbedUnimplementedExternalMatchmakingA2ServiceServer() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingA2ServiceServer")
-}
-
-// mustEmbedUnimplementedExternalMatchmakingA2ServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingA2ServiceServer.
-func (mr *MockExternalMatchmakingA2ServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingA2ServiceServer() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingA2ServiceServer", reflect.TypeOf((*MockExternalMatchmakingA2ServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingA2ServiceServer))
-}
-
-// MockUnsafeExternalMatchmakingA2ServiceServer is a mock of UnsafeExternalMatchmakingA2ServiceServer interface.
-type MockUnsafeExternalMatchmakingA2ServiceServer struct {
-	ctrl     *gomock.Controller
-	recorder *MockUnsafeExternalMatchmakingA2ServiceServerMockRecorder
-	isgomock struct{}
-}
-
-// MockUnsafeExternalMatchmakingA2ServiceServerMockRecorder is the mock recorder for MockUnsafeExternalMatchmakingA2ServiceServer.
-type MockUnsafeExternalMatchmakingA2ServiceServerMockRecorder struct {
-	mock *MockUnsafeExternalMatchmakingA2ServiceServer
-}
-
-// NewMockUnsafeExternalMatchmakingA2ServiceServer creates a new mock instance.
-func NewMockUnsafeExternalMatchmakingA2ServiceServer(ctrl *gomock.Controller) *MockUnsafeExternalMatchmakingA2ServiceServer {
-	mock := &MockUnsafeExternalMatchmakingA2ServiceServer{ctrl: ctrl}
-	mock.recorder = &MockUnsafeExternalMatchmakingA2ServiceServerMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockUnsafeExternalMatchmakingA2ServiceServer) EXPECT() *MockUnsafeExternalMatchmakingA2ServiceServerMockRecorder {
-	return m.recorder
-}
-
-// mustEmbedUnimplementedExternalMatchmakingA2ServiceServer mocks base method.
-func (m *MockUnsafeExternalMatchmakingA2ServiceServer) mustEmbedUnimplementedExternalMatchmakingA2ServiceServer() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingA2ServiceServer")
-}
-
-// mustEmbedUnimplementedExternalMatchmakingA2ServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingA2ServiceServer.
-func (mr *MockUnsafeExternalMatchmakingA2ServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingA2ServiceServer() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingA2ServiceServer", reflect.TypeOf((*MockUnsafeExternalMatchmakingA2ServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingA2ServiceServer))
-}
-
-// MockExternalMatchmakingBServiceClient is a mock of ExternalMatchmakingBServiceClient interface.
-type MockExternalMatchmakingBServiceClient struct {
-	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingBServiceClientMockRecorder
-	isgomock struct{}
-}
-
-// MockExternalMatchmakingBServiceClientMockRecorder is the mock recorder for MockExternalMatchmakingBServiceClient.
-type MockExternalMatchmakingBServiceClientMockRecorder struct {
-	mock *MockExternalMatchmakingBServiceClient
-}
-
-// NewMockExternalMatchmakingBServiceClient creates a new mock instance.
-func NewMockExternalMatchmakingBServiceClient(ctrl *gomock.Controller) *MockExternalMatchmakingBServiceClient {
-	mock := &MockExternalMatchmakingBServiceClient{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingBServiceClientMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingBServiceClient) EXPECT() *MockExternalMatchmakingBServiceClientMockRecorder {
-	return m.recorder
-}
-
-// SubmitBatch mocks base method.
-func (m *MockExternalMatchmakingBServiceClient) SubmitBatch(ctx context.Context, in *matchmaking.SubmitBatchRequest, opts ...grpc.CallOption) (*matchmaking.SubmitBatchResponse, error) {
-	m.ctrl.T.Helper()
-	varargs := []any{ctx, in}
-	for _, a := range opts {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "SubmitBatch", varargs...)
-	ret0, _ := ret[0].(*matchmaking.SubmitBatchResponse)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// SubmitBatch indicates an expected call of SubmitBatch.
-func (mr *MockExternalMatchmakingBServiceClientMockRecorder) SubmitBatch(ctx, in any, opts ...any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, in}, opts...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitBatch", reflect.TypeOf((*MockExternalMatchmakingBServiceClient)(nil).SubmitBatch), varargs...)
-}
-
-// MockExternalMatchmakingBServiceServer is a mock of ExternalMatchmakingBServiceServer interface.
-type MockExternalMatchmakingBServiceServer struct {
-	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingBServiceServerMockRecorder
-	isgomock struct{}
-}
-
-// MockExternalMatchmakingBServiceServerMockRecorder is the mock recorder for MockExternalMatchmakingBServiceServer.
-type MockExternalMatchmakingBServiceServerMockRecorder struct {
-	mock *MockExternalMatchmakingBServiceServer
-}
-
-// NewMockExternalMatchmakingBServiceServer creates a new mock instance.
-func NewMockExternalMatchmakingBServiceServer(ctrl *gomock.Controller) *MockExternalMatchmakingBServiceServer {
-	mock := &MockExternalMatchmakingBServiceServer{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingBServiceServerMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingBServiceServer) EXPECT() *MockExternalMatchmakingBServiceServerMockRecorder {
-	return m.recorder
-}
-
-// SubmitBatch mocks base method.
-func (m *MockExternalMatchmakingBServiceServer) SubmitBatch(arg0 context.Context, arg1 *matchmaking.SubmitBatchRequest) (*matchmaking.SubmitBatchResponse, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SubmitBatch", arg0, arg1)
-	ret0, _ := ret[0].(*matchmaking.SubmitBatchResponse)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// SubmitBatch indicates an expected call of SubmitBatch.
-func (mr *MockExternalMatchmakingBServiceServerMockRecorder) SubmitBatch(arg0, arg1 any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitBatch", reflect.TypeOf((*MockExternalMatchmakingBServiceServer)(nil).SubmitBatch), arg0, arg1)
-}
-
-// mustEmbedUnimplementedExternalMatchmakingBServiceServer mocks base method.
-func (m *MockExternalMatchmakingBServiceServer) mustEmbedUnimplementedExternalMatchmakingBServiceServer() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingBServiceServer")
-}
-
-// mustEmbedUnimplementedExternalMatchmakingBServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingBServiceServer.
-func (mr *MockExternalMatchmakingBServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingBServiceServer() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingBServiceServer", reflect.TypeOf((*MockExternalMatchmakingBServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingBServiceServer))
-}
-
-// MockUnsafeExternalMatchmakingBServiceServer is a mock of UnsafeExternalMatchmakingBServiceServer interface.
-type MockUnsafeExternalMatchmakingBServiceServer struct {
-	ctrl     *gomock.Controller
-	recorder *MockUnsafeExternalMatchmakingBServiceServerMockRecorder
-	isgomock struct{}
-}
-
-// MockUnsafeExternalMatchmakingBServiceServerMockRecorder is the mock recorder for MockUnsafeExternalMatchmakingBServiceServer.
-type MockUnsafeExternalMatchmakingBServiceServerMockRecorder struct {
-	mock *MockUnsafeExternalMatchmakingBServiceServer
-}
-
-// NewMockUnsafeExternalMatchmakingBServiceServer creates a new mock instance.
-func NewMockUnsafeExternalMatchmakingBServiceServer(ctrl *gomock.Controller) *MockUnsafeExternalMatchmakingBServiceServer {
-	mock := &MockUnsafeExternalMatchmakingBServiceServer{ctrl: ctrl}
-	mock.recorder = &MockUnsafeExternalMatchmakingBServiceServerMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockUnsafeExternalMatchmakingBServiceServer) EXPECT() *MockUnsafeExternalMatchmakingBServiceServerMockRecorder {
-	return m.recorder
-}
-
-// mustEmbedUnimplementedExternalMatchmakingBServiceServer mocks base method.
-func (m *MockUnsafeExternalMatchmakingBServiceServer) mustEmbedUnimplementedExternalMatchmakingBServiceServer() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingBServiceServer")
-}
-
-// mustEmbedUnimplementedExternalMatchmakingBServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingBServiceServer.
-func (mr *MockUnsafeExternalMatchmakingBServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingBServiceServer() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingBServiceServer", reflect.TypeOf((*MockUnsafeExternalMatchmakingBServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingBServiceServer))
-}
-
-// MockExternalMatchmakingCServiceClient is a mock of ExternalMatchmakingCServiceClient interface.
-type MockExternalMatchmakingCServiceClient struct {
-	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingCServiceClientMockRecorder
-	isgomock struct{}
-}
-
-// MockExternalMatchmakingCServiceClientMockRecorder is the mock recorder for MockExternalMatchmakingCServiceClient.
-type MockExternalMatchmakingCServiceClientMockRecorder struct {
-	mock *MockExternalMatchmakingCServiceClient
-}
-
-// NewMockExternalMatchmakingCServiceClient creates a new mock instance.
-func NewMockExternalMatchmakingCServiceClient(ctrl *gomock.Controller) *MockExternalMatchmakingCServiceClient {
-	mock := &MockExternalMatchmakingCServiceClient{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingCServiceClientMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingCServiceClient) EXPECT() *MockExternalMatchmakingCServiceClientMockRecorder {
-	return m.recorder
-}
-
-// Session mocks base method.
-func (m *MockExternalMatchmakingCServiceClient) Session(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[matchmaking.SessionRequest, matchmaking.SessionResponse], error) {
-	m.ctrl.T.Helper()
-	varargs := []any{ctx}
-	for _, a := range opts {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "Session", varargs...)
-	ret0, _ := ret[0].(grpc.BidiStreamingClient[matchmaking.SessionRequest, matchmaking.SessionResponse])
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// Session indicates an expected call of Session.
-func (mr *MockExternalMatchmakingCServiceClientMockRecorder) Session(ctx any, opts ...any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx}, opts...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Session", reflect.TypeOf((*MockExternalMatchmakingCServiceClient)(nil).Session), varargs...)
-}
-
-// MockExternalMatchmakingCServiceServer is a mock of ExternalMatchmakingCServiceServer interface.
-type MockExternalMatchmakingCServiceServer struct {
-	ctrl     *gomock.Controller
-	recorder *MockExternalMatchmakingCServiceServerMockRecorder
-	isgomock struct{}
-}
-
-// MockExternalMatchmakingCServiceServerMockRecorder is the mock recorder for MockExternalMatchmakingCServiceServer.
-type MockExternalMatchmakingCServiceServerMockRecorder struct {
-	mock *MockExternalMatchmakingCServiceServer
-}
-
-// NewMockExternalMatchmakingCServiceServer creates a new mock instance.
-func NewMockExternalMatchmakingCServiceServer(ctrl *gomock.Controller) *MockExternalMatchmakingCServiceServer {
-	mock := &MockExternalMatchmakingCServiceServer{ctrl: ctrl}
-	mock.recorder = &MockExternalMatchmakingCServiceServerMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockExternalMatchmakingCServiceServer) EXPECT() *MockExternalMatchmakingCServiceServerMockRecorder {
-	return m.recorder
-}
-
-// Session mocks base method.
-func (m *MockExternalMatchmakingCServiceServer) Session(arg0 grpc.BidiStreamingServer[matchmaking.SessionRequest, matchmaking.SessionResponse]) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Session", arg0)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// Session indicates an expected call of Session.
-func (mr *MockExternalMatchmakingCServiceServerMockRecorder) Session(arg0 any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Session", reflect.TypeOf((*MockExternalMatchmakingCServiceServer)(nil).Session), arg0)
-}
-
-// mustEmbedUnimplementedExternalMatchmakingCServiceServer mocks base method.
-func (m *MockExternalMatchmakingCServiceServer) mustEmbedUnimplementedExternalMatchmakingCServiceServer() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingCServiceServer")
-}
-
-// mustEmbedUnimplementedExternalMatchmakingCServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingCServiceServer.
-func (mr *MockExternalMatchmakingCServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingCServiceServer() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingCServiceServer", reflect.TypeOf((*MockExternalMatchmakingCServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingCServiceServer))
-}
-
-// MockUnsafeExternalMatchmakingCServiceServer is a mock of UnsafeExternalMatchmakingCServiceServer interface.
-type MockUnsafeExternalMatchmakingCServiceServer struct {
-	ctrl     *gomock.Controller
-	recorder *MockUnsafeExternalMatchmakingCServiceServerMockRecorder
-	isgomock struct{}
-}
-
-// MockUnsafeExternalMatchmakingCServiceServerMockRecorder is the mock recorder for MockUnsafeExternalMatchmakingCServiceServer.
-type MockUnsafeExternalMatchmakingCServiceServerMockRecorder struct {
-	mock *MockUnsafeExternalMatchmakingCServiceServer
-}
-
-// NewMockUnsafeExternalMatchmakingCServiceServer creates a new mock instance.
-func NewMockUnsafeExternalMatchmakingCServiceServer(ctrl *gomock.Controller) *MockUnsafeExternalMatchmakingCServiceServer {
-	mock := &MockUnsafeExternalMatchmakingCServiceServer{ctrl: ctrl}
-	mock.recorder = &MockUnsafeExternalMatchmakingCServiceServerMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockUnsafeExternalMatchmakingCServiceServer) EXPECT() *MockUnsafeExternalMatchmakingCServiceServerMockRecorder {
-	return m.recorder
-}
-
-// mustEmbedUnimplementedExternalMatchmakingCServiceServer mocks base method.
-func (m *MockUnsafeExternalMatchmakingCServiceServer) mustEmbedUnimplementedExternalMatchmakingCServiceServer() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "mustEmbedUnimplementedExternalMatchmakingCServiceServer")
-}
-
-// mustEmbedUnimplementedExternalMatchmakingCServiceServer indicates an expected call of mustEmbedUnimplementedExternalMatchmakingCServiceServer.
-func (mr *MockUnsafeExternalMatchmakingCServiceServerMockRecorder) mustEmbedUnimplementedExternalMatchmakingCServiceServer() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingCServiceServer", reflect.TypeOf((*MockUnsafeExternalMatchmakingCServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingCServiceServer))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer", reflect.TypeOf((*MockUnsafeExternalMatchmakingSyncedPoolServiceServer)(nil).mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer))
 }

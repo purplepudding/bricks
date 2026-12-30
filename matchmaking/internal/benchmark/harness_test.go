@@ -9,6 +9,7 @@ import (
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/benchmark"
 	"github.com/purplepudding/bricks/matchmaking/internal/external"
+	"github.com/purplepudding/bricks/matchmaking/internal/worker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -54,8 +55,6 @@ func smokeConfig() benchmark.Config {
 		Arrival:     smokeArrival,
 		MatchSize:   smokeMatchSize,
 		Concurrency: smokeConcurrency,
-		BatchSize:   4,
-		MaxWait:     5 * time.Millisecond,
 		RunTimeout:  smokeRunTimeout,
 		// Retry headroom: fleet seat races requeue losers; the cap must not
 		// truncate the accounted-for assertion (the benchmark runs use the
@@ -70,87 +69,55 @@ const (
 	fleetInstances = 3
 )
 
-// fleetInstancesUp stands up n independent A2 service replicas over bufconn
-// and returns the fleet instances (decider + traffic counters) for RunFleet.
-func fleetInstancesUp(t *testing.T, n int) []benchmark.FleetInstance {
+// fleetInstancesUp stands up n independent reference-service replicas over
+// bufconn and returns the fleet instances (decider + traffic counters) for
+// RunFleet. The deciders open their pool-sync streams eagerly, so the
+// caller's context bounds the setup.
+func fleetInstancesUp(t *testing.T, ctx context.Context, n int) []benchmark.FleetInstance {
 	t.Helper()
 	instances := make([]benchmark.FleetInstance, 0, n)
 	for i := 0; i < n; i++ {
 		srv := grpc.NewServer()
-		a2 := external.NewA2Server(fleetMatchSize)
-		externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, a2)
+		a1 := external.NewA1Server(fleetMatchSize)
+		externalv1.RegisterExternalMatchmakingSyncedPoolServiceServer(srv, a1)
 		conn := newBufconnConn(t, srv)
-		decider := benchmark.NewA2Decider(externalv1.NewExternalMatchmakingA2ServiceClient(conn))
-		instances = append(instances, benchmark.FleetInstance{Decider: decider, Stats: decider})
+		decider, err := worker.NewDeciderFromConn(ctx, conn)
+		require.NoError(t, err)
+		measured := benchmark.NewMeasuredDecider(decider)
+		instances = append(instances, benchmark.FleetInstance{Decider: measured, Stats: measured})
 	}
 	return instances
 }
 
-// TestHarness_AllPatternsPlayersAccountedFor is the smoke run (task 4.1):
-// every wire pattern runs under the fleet core (D9) — here with a single
-// instance, the degenerate fleet — and the load generator drives the real
-// worker (dispatcher + guardrail + shared pool) against each reference
-// implementation over bufconn. Every submitted player is accounted for:
-// seated in a published match or in an incomplete one (the terminal
-// stranding of a finite fleet run — concurrent decisions on stale pool
-// views scatter players across partial matches); none is lost, stuck in
-// the queue, or dropped.
-func TestHarness_AllPatternsPlayersAccountedFor(t *testing.T) {
+// TestHarness_SyncedPoolPlayersAccountedFor is the smoke run: the
+// synced-pool pattern (unary submissions + client-streaming pool sync) runs
+// under the fleet core — here with a single instance, the degenerate fleet —
+// and the load generator drives the real worker (dispatcher + guardrail +
+// shared pool) against the reference implementation over bufconn. Every
+// submitted player is accounted for: seated in a published match or in an
+// incomplete one (the terminal stranding of a finite fleet run — concurrent
+// decisions on stale pool views scatter players across partial matches);
+// none is lost, stuck in the queue, or dropped.
+func TestHarness_SyncedPoolPlayersAccountedFor(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// oneInstance runs one fleet instance of the pattern's interface through
-	// the fleet core and asserts every submitted player is accounted for.
-	oneInstance := func(t *testing.T, decider benchmark.FleetInstance) {
-		t.Helper()
-		result, err := benchmark.RunFleet(ctx, smokeConfig(), []benchmark.FleetInstance{decider})
-		require.NoError(t, err)
-		assert.Equal(t, smokePlayers, result.Matched+result.Stranded,
-			"every player is accounted for: matched or seated in an incomplete match")
-		assert.Greater(t, result.LatencyP50, time.Duration(0))
-	}
+	srv := grpc.NewServer()
+	a1 := external.NewA1Server(smokeMatchSize)
+	externalv1.RegisterExternalMatchmakingSyncedPoolServiceServer(srv, a1)
+	conn := newBufconnConn(t, srv)
 
-	t.Run("A1", func(t *testing.T) {
-		srv := grpc.NewServer()
-		a1 := external.NewA1Server(smokeMatchSize)
-		externalv1.RegisterExternalMatchmakingA1ServiceServer(srv, a1)
-		conn := newBufconnConn(t, srv)
+	decider, err := worker.NewDeciderFromConn(ctx, conn)
+	require.NoError(t, err)
+	measured := benchmark.NewMeasuredDecider(decider)
 
-		decider, err := benchmark.NewA1Decider(ctx, externalv1.NewExternalMatchmakingA1ServiceClient(conn))
-		require.NoError(t, err)
-		oneInstance(t, benchmark.FleetInstance{Decider: decider, Stats: decider})
+	result, err := benchmark.RunFleet(ctx, smokeConfig(), []benchmark.FleetInstance{
+		{Decider: measured, Stats: measured},
 	})
-
-	t.Run("A2", func(t *testing.T) {
-		srv := grpc.NewServer()
-		a2 := external.NewA2Server(smokeMatchSize)
-		externalv1.RegisterExternalMatchmakingA2ServiceServer(srv, a2)
-		conn := newBufconnConn(t, srv)
-
-		decider := benchmark.NewA2Decider(externalv1.NewExternalMatchmakingA2ServiceClient(conn))
-		oneInstance(t, benchmark.FleetInstance{Decider: decider, Stats: decider})
-	})
-
-	t.Run("B", func(t *testing.T) {
-		srv := grpc.NewServer()
-		b := external.NewBServer(smokeMatchSize)
-		externalv1.RegisterExternalMatchmakingBServiceServer(srv, b)
-		conn := newBufconnConn(t, srv)
-
-		decider := benchmark.NewBDecider(externalv1.NewExternalMatchmakingBServiceClient(conn), 4, 5*time.Millisecond)
-		oneInstance(t, benchmark.FleetInstance{Decider: decider, Stats: decider})
-	})
-
-	t.Run("C", func(t *testing.T) {
-		srv := grpc.NewServer()
-		c := external.NewCServer(smokeMatchSize)
-		externalv1.RegisterExternalMatchmakingCServiceServer(srv, c)
-		conn := newBufconnConn(t, srv)
-
-		decider, err := benchmark.NewCDecider(ctx, externalv1.NewExternalMatchmakingCServiceClient(conn))
-		require.NoError(t, err)
-		oneInstance(t, benchmark.FleetInstance{Decider: decider, Stats: decider})
-	})
+	require.NoError(t, err)
+	assert.Equal(t, smokePlayers, result.Matched+result.Stranded,
+		"every player is accounted for: matched or seated in an incomplete match")
+	assert.Greater(t, result.LatencyP50, time.Duration(0))
 }
 
 // TestHarness_FleetAllPlayersAccountedFor is the fleet smoke run: independent
@@ -172,9 +139,14 @@ func TestHarness_FleetAllPlayersAccountedFor(t *testing.T) {
 		MatchSize:   fleetMatchSize,
 		Concurrency: 4,
 		RunTimeout:  smokeRunTimeout,
+		// Retry headroom: stale-view seat races requeue losers; the cap
+		// must not truncate the accounting assertion (the benchmark runs
+		// use the worker's default cap, where exhaustion is a measured
+		// signal).
+		MaxRetries: 20,
 	}
 
-	result, err := benchmark.RunFleet(ctx, cfg, fleetInstancesUp(t, fleetInstances))
+	result, err := benchmark.RunFleet(ctx, cfg, fleetInstancesUp(t, ctx, fleetInstances))
 	require.NoError(t, err)
 	assert.Equal(t, fleetPlayers, result.Matched+result.Stranded,
 		"every player is accounted for: matched or seated in an incomplete match")
@@ -207,7 +179,7 @@ func TestHarness_FleetStrandsRemainder(t *testing.T) {
 		MaxRetries:  20, // retry headroom: race churn must not drop seatable players
 	}
 
-	result, err := benchmark.RunFleet(ctx, cfg, fleetInstancesUp(t, 2))
+	result, err := benchmark.RunFleet(ctx, cfg, fleetInstancesUp(t, ctx, 2))
 	require.NoError(t, err)
 	assert.Equal(t, fleetPlayers+1, result.Matched+result.Stranded,
 		"every player is accounted for: matched or seated in an incomplete match")

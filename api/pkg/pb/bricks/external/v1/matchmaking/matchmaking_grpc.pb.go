@@ -24,6 +24,10 @@
 //
 // This is an internal gRPC contract called by the Bricks matchmaking worker,
 // never by players, so it carries no google.api.http annotations.
+//
+// The full implementer guide — stream lifecycle, resync, validation, failure
+// handling, and observability expectations — lives in
+// docs/external-matchmaking.md.
 
 package matchmaking
 
@@ -40,19 +44,21 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ExternalMatchmakingA1Service_SubmitPlayer_FullMethodName = "/bricks.external.v1.matchmaking.ExternalMatchmakingA1Service/SubmitPlayer"
-	ExternalMatchmakingA1Service_SyncPool_FullMethodName     = "/bricks.external.v1.matchmaking.ExternalMatchmakingA1Service/SyncPool"
+	ExternalMatchmakingSyncedPoolService_SubmitPlayer_FullMethodName = "/bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService/SubmitPlayer"
+	ExternalMatchmakingSyncedPoolService_SyncPool_FullMethodName     = "/bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService/SyncPool"
 )
 
-// ExternalMatchmakingA1ServiceClient is the client API for ExternalMatchmakingA1Service service.
+// ExternalMatchmakingSyncedPoolServiceClient is the client API for ExternalMatchmakingSyncedPoolService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// ExternalMatchmakingA1Service is candidate shape A1: a unary SubmitPlayer
-// per player plus a client-streaming SyncPool through which Bricks pushes
-// pool updates immediately on acceptance. The external service decides each
-// player against the pool it last saw and returns the proposal immediately.
-type ExternalMatchmakingA1ServiceClient interface {
+// ExternalMatchmakingSyncedPoolService is the single external matchmaking
+// contract: unary request/response SubmitPlayer calls per player against a
+// shared open match pool that Bricks keeps fresh by pushing pool snapshots
+// over the client-streaming SyncPool RPC immediately on acceptance. The
+// external service decides each player against the pool it last saw and
+// returns the proposal immediately.
+type ExternalMatchmakingSyncedPoolServiceClient interface {
 	// SubmitPlayer sends one player's information for match resolution. The
 	// service MUST return a ProposedMatchUpdate the instant it is decided.
 	// The player information is read-only input, and the service's pool view
@@ -62,30 +68,32 @@ type ExternalMatchmakingA1ServiceClient interface {
 	// match pool snapshots to the external service immediately on acceptance,
 	// never on a periodic sweep. Pool versions increase monotonically; a gap
 	// means the service missed an update and SHOULD resync its decisions.
+	// After a stream break the client reconnects and re-pushes the current
+	// pool, so resync is self-healing.
 	SyncPool(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[SyncPoolRequest, SyncPoolResponse], error)
 }
 
-type externalMatchmakingA1ServiceClient struct {
+type externalMatchmakingSyncedPoolServiceClient struct {
 	cc grpc.ClientConnInterface
 }
 
-func NewExternalMatchmakingA1ServiceClient(cc grpc.ClientConnInterface) ExternalMatchmakingA1ServiceClient {
-	return &externalMatchmakingA1ServiceClient{cc}
+func NewExternalMatchmakingSyncedPoolServiceClient(cc grpc.ClientConnInterface) ExternalMatchmakingSyncedPoolServiceClient {
+	return &externalMatchmakingSyncedPoolServiceClient{cc}
 }
 
-func (c *externalMatchmakingA1ServiceClient) SubmitPlayer(ctx context.Context, in *SubmitPlayerRequest, opts ...grpc.CallOption) (*SubmitPlayerResponse, error) {
+func (c *externalMatchmakingSyncedPoolServiceClient) SubmitPlayer(ctx context.Context, in *SubmitPlayerRequest, opts ...grpc.CallOption) (*SubmitPlayerResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SubmitPlayerResponse)
-	err := c.cc.Invoke(ctx, ExternalMatchmakingA1Service_SubmitPlayer_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, ExternalMatchmakingSyncedPoolService_SubmitPlayer_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *externalMatchmakingA1ServiceClient) SyncPool(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[SyncPoolRequest, SyncPoolResponse], error) {
+func (c *externalMatchmakingSyncedPoolServiceClient) SyncPool(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[SyncPoolRequest, SyncPoolResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &ExternalMatchmakingA1Service_ServiceDesc.Streams[0], ExternalMatchmakingA1Service_SyncPool_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &ExternalMatchmakingSyncedPoolService_ServiceDesc.Streams[0], ExternalMatchmakingSyncedPoolService_SyncPool_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,17 +102,19 @@ func (c *externalMatchmakingA1ServiceClient) SyncPool(ctx context.Context, opts 
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type ExternalMatchmakingA1Service_SyncPoolClient = grpc.ClientStreamingClient[SyncPoolRequest, SyncPoolResponse]
+type ExternalMatchmakingSyncedPoolService_SyncPoolClient = grpc.ClientStreamingClient[SyncPoolRequest, SyncPoolResponse]
 
-// ExternalMatchmakingA1ServiceServer is the server API for ExternalMatchmakingA1Service service.
-// All implementations must embed UnimplementedExternalMatchmakingA1ServiceServer
+// ExternalMatchmakingSyncedPoolServiceServer is the server API for ExternalMatchmakingSyncedPoolService service.
+// All implementations must embed UnimplementedExternalMatchmakingSyncedPoolServiceServer
 // for forward compatibility.
 //
-// ExternalMatchmakingA1Service is candidate shape A1: a unary SubmitPlayer
-// per player plus a client-streaming SyncPool through which Bricks pushes
-// pool updates immediately on acceptance. The external service decides each
-// player against the pool it last saw and returns the proposal immediately.
-type ExternalMatchmakingA1ServiceServer interface {
+// ExternalMatchmakingSyncedPoolService is the single external matchmaking
+// contract: unary request/response SubmitPlayer calls per player against a
+// shared open match pool that Bricks keeps fresh by pushing pool snapshots
+// over the client-streaming SyncPool RPC immediately on acceptance. The
+// external service decides each player against the pool it last saw and
+// returns the proposal immediately.
+type ExternalMatchmakingSyncedPoolServiceServer interface {
 	// SubmitPlayer sends one player's information for match resolution. The
 	// service MUST return a ProposedMatchUpdate the instant it is decided.
 	// The player information is read-only input, and the service's pool view
@@ -114,449 +124,88 @@ type ExternalMatchmakingA1ServiceServer interface {
 	// match pool snapshots to the external service immediately on acceptance,
 	// never on a periodic sweep. Pool versions increase monotonically; a gap
 	// means the service missed an update and SHOULD resync its decisions.
+	// After a stream break the client reconnects and re-pushes the current
+	// pool, so resync is self-healing.
 	SyncPool(grpc.ClientStreamingServer[SyncPoolRequest, SyncPoolResponse]) error
-	mustEmbedUnimplementedExternalMatchmakingA1ServiceServer()
+	mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer()
 }
 
-// UnimplementedExternalMatchmakingA1ServiceServer must be embedded to have
+// UnimplementedExternalMatchmakingSyncedPoolServiceServer must be embedded to have
 // forward compatible implementations.
 //
 // NOTE: this should be embedded by value instead of pointer to avoid a nil
 // pointer dereference when methods are called.
-type UnimplementedExternalMatchmakingA1ServiceServer struct{}
+type UnimplementedExternalMatchmakingSyncedPoolServiceServer struct{}
 
-func (UnimplementedExternalMatchmakingA1ServiceServer) SubmitPlayer(context.Context, *SubmitPlayerRequest) (*SubmitPlayerResponse, error) {
+func (UnimplementedExternalMatchmakingSyncedPoolServiceServer) SubmitPlayer(context.Context, *SubmitPlayerRequest) (*SubmitPlayerResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SubmitPlayer not implemented")
 }
-func (UnimplementedExternalMatchmakingA1ServiceServer) SyncPool(grpc.ClientStreamingServer[SyncPoolRequest, SyncPoolResponse]) error {
+func (UnimplementedExternalMatchmakingSyncedPoolServiceServer) SyncPool(grpc.ClientStreamingServer[SyncPoolRequest, SyncPoolResponse]) error {
 	return status.Error(codes.Unimplemented, "method SyncPool not implemented")
 }
-func (UnimplementedExternalMatchmakingA1ServiceServer) mustEmbedUnimplementedExternalMatchmakingA1ServiceServer() {
+func (UnimplementedExternalMatchmakingSyncedPoolServiceServer) mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer() {
 }
-func (UnimplementedExternalMatchmakingA1ServiceServer) testEmbeddedByValue() {}
+func (UnimplementedExternalMatchmakingSyncedPoolServiceServer) testEmbeddedByValue() {}
 
-// UnsafeExternalMatchmakingA1ServiceServer may be embedded to opt out of forward compatibility for this service.
-// Use of this interface is not recommended, as added methods to ExternalMatchmakingA1ServiceServer will
+// UnsafeExternalMatchmakingSyncedPoolServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to ExternalMatchmakingSyncedPoolServiceServer will
 // result in compilation errors.
-type UnsafeExternalMatchmakingA1ServiceServer interface {
-	mustEmbedUnimplementedExternalMatchmakingA1ServiceServer()
+type UnsafeExternalMatchmakingSyncedPoolServiceServer interface {
+	mustEmbedUnimplementedExternalMatchmakingSyncedPoolServiceServer()
 }
 
-func RegisterExternalMatchmakingA1ServiceServer(s grpc.ServiceRegistrar, srv ExternalMatchmakingA1ServiceServer) {
-	// If the following call panics, it indicates UnimplementedExternalMatchmakingA1ServiceServer was
+func RegisterExternalMatchmakingSyncedPoolServiceServer(s grpc.ServiceRegistrar, srv ExternalMatchmakingSyncedPoolServiceServer) {
+	// If the following call panics, it indicates UnimplementedExternalMatchmakingSyncedPoolServiceServer was
 	// embedded by pointer and is nil.  This will cause panics if an
 	// unimplemented method is ever invoked, so we test this at initialization
 	// time to prevent it from happening at runtime later due to I/O.
 	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
 		t.testEmbeddedByValue()
 	}
-	s.RegisterService(&ExternalMatchmakingA1Service_ServiceDesc, srv)
+	s.RegisterService(&ExternalMatchmakingSyncedPoolService_ServiceDesc, srv)
 }
 
-func _ExternalMatchmakingA1Service_SubmitPlayer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _ExternalMatchmakingSyncedPoolService_SubmitPlayer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SubmitPlayerRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ExternalMatchmakingA1ServiceServer).SubmitPlayer(ctx, in)
+		return srv.(ExternalMatchmakingSyncedPoolServiceServer).SubmitPlayer(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ExternalMatchmakingA1Service_SubmitPlayer_FullMethodName,
+		FullMethod: ExternalMatchmakingSyncedPoolService_SubmitPlayer_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ExternalMatchmakingA1ServiceServer).SubmitPlayer(ctx, req.(*SubmitPlayerRequest))
+		return srv.(ExternalMatchmakingSyncedPoolServiceServer).SubmitPlayer(ctx, req.(*SubmitPlayerRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ExternalMatchmakingA1Service_SyncPool_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(ExternalMatchmakingA1ServiceServer).SyncPool(&grpc.GenericServerStream[SyncPoolRequest, SyncPoolResponse]{ServerStream: stream})
+func _ExternalMatchmakingSyncedPoolService_SyncPool_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(ExternalMatchmakingSyncedPoolServiceServer).SyncPool(&grpc.GenericServerStream[SyncPoolRequest, SyncPoolResponse]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type ExternalMatchmakingA1Service_SyncPoolServer = grpc.ClientStreamingServer[SyncPoolRequest, SyncPoolResponse]
+type ExternalMatchmakingSyncedPoolService_SyncPoolServer = grpc.ClientStreamingServer[SyncPoolRequest, SyncPoolResponse]
 
-// ExternalMatchmakingA1Service_ServiceDesc is the grpc.ServiceDesc for ExternalMatchmakingA1Service service.
+// ExternalMatchmakingSyncedPoolService_ServiceDesc is the grpc.ServiceDesc for ExternalMatchmakingSyncedPoolService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
-var ExternalMatchmakingA1Service_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "bricks.external.v1.matchmaking.ExternalMatchmakingA1Service",
-	HandlerType: (*ExternalMatchmakingA1ServiceServer)(nil),
+var ExternalMatchmakingSyncedPoolService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService",
+	HandlerType: (*ExternalMatchmakingSyncedPoolServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
 			MethodName: "SubmitPlayer",
-			Handler:    _ExternalMatchmakingA1Service_SubmitPlayer_Handler,
+			Handler:    _ExternalMatchmakingSyncedPoolService_SubmitPlayer_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "SyncPool",
-			Handler:       _ExternalMatchmakingA1Service_SyncPool_Handler,
-			ClientStreams: true,
-		},
-	},
-	Metadata: "bricks/external/v1/matchmaking/matchmaking.proto",
-}
-
-const (
-	ExternalMatchmakingA2Service_SubmitPlayerWithPool_FullMethodName = "/bricks.external.v1.matchmaking.ExternalMatchmakingA2Service/SubmitPlayerWithPool"
-)
-
-// ExternalMatchmakingA2ServiceClient is the client API for ExternalMatchmakingA2Service service.
-//
-// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
-//
-// ExternalMatchmakingA2Service is candidate shape A2: a unary submission with
-// the pool piggybacked on every request. Each request therefore carries a
-// fresh pool snapshot by construction — the next request after an acceptance
-// always sees the updated pool — at the cost of payload amplification at
-// large pools.
-type ExternalMatchmakingA2ServiceClient interface {
-	// SubmitPlayerWithPool sends one player's information together with the
-	// current open match pool. The service MUST return a ProposedMatchUpdate
-	// the instant it is decided. Player information is read-only input and the
-	// pool view may be stale; Bricks validates the proposal.
-	SubmitPlayerWithPool(ctx context.Context, in *SubmitPlayerWithPoolRequest, opts ...grpc.CallOption) (*SubmitPlayerWithPoolResponse, error)
-}
-
-type externalMatchmakingA2ServiceClient struct {
-	cc grpc.ClientConnInterface
-}
-
-func NewExternalMatchmakingA2ServiceClient(cc grpc.ClientConnInterface) ExternalMatchmakingA2ServiceClient {
-	return &externalMatchmakingA2ServiceClient{cc}
-}
-
-func (c *externalMatchmakingA2ServiceClient) SubmitPlayerWithPool(ctx context.Context, in *SubmitPlayerWithPoolRequest, opts ...grpc.CallOption) (*SubmitPlayerWithPoolResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SubmitPlayerWithPoolResponse)
-	err := c.cc.Invoke(ctx, ExternalMatchmakingA2Service_SubmitPlayerWithPool_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// ExternalMatchmakingA2ServiceServer is the server API for ExternalMatchmakingA2Service service.
-// All implementations must embed UnimplementedExternalMatchmakingA2ServiceServer
-// for forward compatibility.
-//
-// ExternalMatchmakingA2Service is candidate shape A2: a unary submission with
-// the pool piggybacked on every request. Each request therefore carries a
-// fresh pool snapshot by construction — the next request after an acceptance
-// always sees the updated pool — at the cost of payload amplification at
-// large pools.
-type ExternalMatchmakingA2ServiceServer interface {
-	// SubmitPlayerWithPool sends one player's information together with the
-	// current open match pool. The service MUST return a ProposedMatchUpdate
-	// the instant it is decided. Player information is read-only input and the
-	// pool view may be stale; Bricks validates the proposal.
-	SubmitPlayerWithPool(context.Context, *SubmitPlayerWithPoolRequest) (*SubmitPlayerWithPoolResponse, error)
-	mustEmbedUnimplementedExternalMatchmakingA2ServiceServer()
-}
-
-// UnimplementedExternalMatchmakingA2ServiceServer must be embedded to have
-// forward compatible implementations.
-//
-// NOTE: this should be embedded by value instead of pointer to avoid a nil
-// pointer dereference when methods are called.
-type UnimplementedExternalMatchmakingA2ServiceServer struct{}
-
-func (UnimplementedExternalMatchmakingA2ServiceServer) SubmitPlayerWithPool(context.Context, *SubmitPlayerWithPoolRequest) (*SubmitPlayerWithPoolResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method SubmitPlayerWithPool not implemented")
-}
-func (UnimplementedExternalMatchmakingA2ServiceServer) mustEmbedUnimplementedExternalMatchmakingA2ServiceServer() {
-}
-func (UnimplementedExternalMatchmakingA2ServiceServer) testEmbeddedByValue() {}
-
-// UnsafeExternalMatchmakingA2ServiceServer may be embedded to opt out of forward compatibility for this service.
-// Use of this interface is not recommended, as added methods to ExternalMatchmakingA2ServiceServer will
-// result in compilation errors.
-type UnsafeExternalMatchmakingA2ServiceServer interface {
-	mustEmbedUnimplementedExternalMatchmakingA2ServiceServer()
-}
-
-func RegisterExternalMatchmakingA2ServiceServer(s grpc.ServiceRegistrar, srv ExternalMatchmakingA2ServiceServer) {
-	// If the following call panics, it indicates UnimplementedExternalMatchmakingA2ServiceServer was
-	// embedded by pointer and is nil.  This will cause panics if an
-	// unimplemented method is ever invoked, so we test this at initialization
-	// time to prevent it from happening at runtime later due to I/O.
-	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
-		t.testEmbeddedByValue()
-	}
-	s.RegisterService(&ExternalMatchmakingA2Service_ServiceDesc, srv)
-}
-
-func _ExternalMatchmakingA2Service_SubmitPlayerWithPool_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SubmitPlayerWithPoolRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ExternalMatchmakingA2ServiceServer).SubmitPlayerWithPool(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ExternalMatchmakingA2Service_SubmitPlayerWithPool_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ExternalMatchmakingA2ServiceServer).SubmitPlayerWithPool(ctx, req.(*SubmitPlayerWithPoolRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-// ExternalMatchmakingA2Service_ServiceDesc is the grpc.ServiceDesc for ExternalMatchmakingA2Service service.
-// It's only intended for direct use with grpc.RegisterService,
-// and not to be introspected or modified (even as a copy)
-var ExternalMatchmakingA2Service_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "bricks.external.v1.matchmaking.ExternalMatchmakingA2Service",
-	HandlerType: (*ExternalMatchmakingA2ServiceServer)(nil),
-	Methods: []grpc.MethodDesc{
-		{
-			MethodName: "SubmitPlayerWithPool",
-			Handler:    _ExternalMatchmakingA2Service_SubmitPlayerWithPool_Handler,
-		},
-	},
-	Streams:  []grpc.StreamDesc{},
-	Metadata: "bricks/external/v1/matchmaking/matchmaking.proto",
-}
-
-const (
-	ExternalMatchmakingBService_SubmitBatch_FullMethodName = "/bricks.external.v1.matchmaking.ExternalMatchmakingBService/SubmitBatch"
-)
-
-// ExternalMatchmakingBServiceClient is the client API for ExternalMatchmakingBService service.
-//
-// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
-//
-// ExternalMatchmakingBService is candidate shape B: batch submission. Bricks
-// groups players into batches (batch size and wait deadline are worker-side
-// controls, not API fields) and submits each batch with a pool snapshot. The
-// external service returns one proposal per player. B's batch window is
-// inherently wider than the per-player shapes: players wait for the batch
-// deadline — a measured cost, not a defect.
-type ExternalMatchmakingBServiceClient interface {
-	// SubmitBatch submits a batch of players with the current open match pool.
-	// The service MUST return one proposal per player, each the instant its
-	// decision is made. Player information is read-only input and the pool view
-	// may be stale; Bricks validates every proposal.
-	SubmitBatch(ctx context.Context, in *SubmitBatchRequest, opts ...grpc.CallOption) (*SubmitBatchResponse, error)
-}
-
-type externalMatchmakingBServiceClient struct {
-	cc grpc.ClientConnInterface
-}
-
-func NewExternalMatchmakingBServiceClient(cc grpc.ClientConnInterface) ExternalMatchmakingBServiceClient {
-	return &externalMatchmakingBServiceClient{cc}
-}
-
-func (c *externalMatchmakingBServiceClient) SubmitBatch(ctx context.Context, in *SubmitBatchRequest, opts ...grpc.CallOption) (*SubmitBatchResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SubmitBatchResponse)
-	err := c.cc.Invoke(ctx, ExternalMatchmakingBService_SubmitBatch_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// ExternalMatchmakingBServiceServer is the server API for ExternalMatchmakingBService service.
-// All implementations must embed UnimplementedExternalMatchmakingBServiceServer
-// for forward compatibility.
-//
-// ExternalMatchmakingBService is candidate shape B: batch submission. Bricks
-// groups players into batches (batch size and wait deadline are worker-side
-// controls, not API fields) and submits each batch with a pool snapshot. The
-// external service returns one proposal per player. B's batch window is
-// inherently wider than the per-player shapes: players wait for the batch
-// deadline — a measured cost, not a defect.
-type ExternalMatchmakingBServiceServer interface {
-	// SubmitBatch submits a batch of players with the current open match pool.
-	// The service MUST return one proposal per player, each the instant its
-	// decision is made. Player information is read-only input and the pool view
-	// may be stale; Bricks validates every proposal.
-	SubmitBatch(context.Context, *SubmitBatchRequest) (*SubmitBatchResponse, error)
-	mustEmbedUnimplementedExternalMatchmakingBServiceServer()
-}
-
-// UnimplementedExternalMatchmakingBServiceServer must be embedded to have
-// forward compatible implementations.
-//
-// NOTE: this should be embedded by value instead of pointer to avoid a nil
-// pointer dereference when methods are called.
-type UnimplementedExternalMatchmakingBServiceServer struct{}
-
-func (UnimplementedExternalMatchmakingBServiceServer) SubmitBatch(context.Context, *SubmitBatchRequest) (*SubmitBatchResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method SubmitBatch not implemented")
-}
-func (UnimplementedExternalMatchmakingBServiceServer) mustEmbedUnimplementedExternalMatchmakingBServiceServer() {
-}
-func (UnimplementedExternalMatchmakingBServiceServer) testEmbeddedByValue() {}
-
-// UnsafeExternalMatchmakingBServiceServer may be embedded to opt out of forward compatibility for this service.
-// Use of this interface is not recommended, as added methods to ExternalMatchmakingBServiceServer will
-// result in compilation errors.
-type UnsafeExternalMatchmakingBServiceServer interface {
-	mustEmbedUnimplementedExternalMatchmakingBServiceServer()
-}
-
-func RegisterExternalMatchmakingBServiceServer(s grpc.ServiceRegistrar, srv ExternalMatchmakingBServiceServer) {
-	// If the following call panics, it indicates UnimplementedExternalMatchmakingBServiceServer was
-	// embedded by pointer and is nil.  This will cause panics if an
-	// unimplemented method is ever invoked, so we test this at initialization
-	// time to prevent it from happening at runtime later due to I/O.
-	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
-		t.testEmbeddedByValue()
-	}
-	s.RegisterService(&ExternalMatchmakingBService_ServiceDesc, srv)
-}
-
-func _ExternalMatchmakingBService_SubmitBatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SubmitBatchRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ExternalMatchmakingBServiceServer).SubmitBatch(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ExternalMatchmakingBService_SubmitBatch_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ExternalMatchmakingBServiceServer).SubmitBatch(ctx, req.(*SubmitBatchRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-// ExternalMatchmakingBService_ServiceDesc is the grpc.ServiceDesc for ExternalMatchmakingBService service.
-// It's only intended for direct use with grpc.RegisterService,
-// and not to be introspected or modified (even as a copy)
-var ExternalMatchmakingBService_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "bricks.external.v1.matchmaking.ExternalMatchmakingBService",
-	HandlerType: (*ExternalMatchmakingBServiceServer)(nil),
-	Methods: []grpc.MethodDesc{
-		{
-			MethodName: "SubmitBatch",
-			Handler:    _ExternalMatchmakingBService_SubmitBatch_Handler,
-		},
-	},
-	Streams:  []grpc.StreamDesc{},
-	Metadata: "bricks/external/v1/matchmaking/matchmaking.proto",
-}
-
-const (
-	ExternalMatchmakingCService_Session_FullMethodName = "/bricks.external.v1.matchmaking.ExternalMatchmakingCService/Session"
-)
-
-// ExternalMatchmakingCServiceClient is the client API for ExternalMatchmakingCService service.
-//
-// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
-//
-// ExternalMatchmakingCService is candidate shape C: a bidirectional session.
-// One long-lived stream multiplexes player submissions and pool updates in
-// both directions; the service returns proposals as it decides them. The
-// session carries the most lifecycle complexity of the four shapes.
-type ExternalMatchmakingCServiceClient interface {
-	// Session multiplexes player submissions (read-only input) and open match
-	// pool updates over one bidirectional stream. For each player the service
-	// MUST return a ProposedMatchUpdate the instant it is decided. The pool
-	// view may be stale; Bricks validates every proposal.
-	Session(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SessionRequest, SessionResponse], error)
-}
-
-type externalMatchmakingCServiceClient struct {
-	cc grpc.ClientConnInterface
-}
-
-func NewExternalMatchmakingCServiceClient(cc grpc.ClientConnInterface) ExternalMatchmakingCServiceClient {
-	return &externalMatchmakingCServiceClient{cc}
-}
-
-func (c *externalMatchmakingCServiceClient) Session(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SessionRequest, SessionResponse], error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &ExternalMatchmakingCService_ServiceDesc.Streams[0], ExternalMatchmakingCService_Session_FullMethodName, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &grpc.GenericClientStream[SessionRequest, SessionResponse]{ClientStream: stream}
-	return x, nil
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type ExternalMatchmakingCService_SessionClient = grpc.BidiStreamingClient[SessionRequest, SessionResponse]
-
-// ExternalMatchmakingCServiceServer is the server API for ExternalMatchmakingCService service.
-// All implementations must embed UnimplementedExternalMatchmakingCServiceServer
-// for forward compatibility.
-//
-// ExternalMatchmakingCService is candidate shape C: a bidirectional session.
-// One long-lived stream multiplexes player submissions and pool updates in
-// both directions; the service returns proposals as it decides them. The
-// session carries the most lifecycle complexity of the four shapes.
-type ExternalMatchmakingCServiceServer interface {
-	// Session multiplexes player submissions (read-only input) and open match
-	// pool updates over one bidirectional stream. For each player the service
-	// MUST return a ProposedMatchUpdate the instant it is decided. The pool
-	// view may be stale; Bricks validates every proposal.
-	Session(grpc.BidiStreamingServer[SessionRequest, SessionResponse]) error
-	mustEmbedUnimplementedExternalMatchmakingCServiceServer()
-}
-
-// UnimplementedExternalMatchmakingCServiceServer must be embedded to have
-// forward compatible implementations.
-//
-// NOTE: this should be embedded by value instead of pointer to avoid a nil
-// pointer dereference when methods are called.
-type UnimplementedExternalMatchmakingCServiceServer struct{}
-
-func (UnimplementedExternalMatchmakingCServiceServer) Session(grpc.BidiStreamingServer[SessionRequest, SessionResponse]) error {
-	return status.Error(codes.Unimplemented, "method Session not implemented")
-}
-func (UnimplementedExternalMatchmakingCServiceServer) mustEmbedUnimplementedExternalMatchmakingCServiceServer() {
-}
-func (UnimplementedExternalMatchmakingCServiceServer) testEmbeddedByValue() {}
-
-// UnsafeExternalMatchmakingCServiceServer may be embedded to opt out of forward compatibility for this service.
-// Use of this interface is not recommended, as added methods to ExternalMatchmakingCServiceServer will
-// result in compilation errors.
-type UnsafeExternalMatchmakingCServiceServer interface {
-	mustEmbedUnimplementedExternalMatchmakingCServiceServer()
-}
-
-func RegisterExternalMatchmakingCServiceServer(s grpc.ServiceRegistrar, srv ExternalMatchmakingCServiceServer) {
-	// If the following call panics, it indicates UnimplementedExternalMatchmakingCServiceServer was
-	// embedded by pointer and is nil.  This will cause panics if an
-	// unimplemented method is ever invoked, so we test this at initialization
-	// time to prevent it from happening at runtime later due to I/O.
-	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
-		t.testEmbeddedByValue()
-	}
-	s.RegisterService(&ExternalMatchmakingCService_ServiceDesc, srv)
-}
-
-func _ExternalMatchmakingCService_Session_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(ExternalMatchmakingCServiceServer).Session(&grpc.GenericServerStream[SessionRequest, SessionResponse]{ServerStream: stream})
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type ExternalMatchmakingCService_SessionServer = grpc.BidiStreamingServer[SessionRequest, SessionResponse]
-
-// ExternalMatchmakingCService_ServiceDesc is the grpc.ServiceDesc for ExternalMatchmakingCService service.
-// It's only intended for direct use with grpc.RegisterService,
-// and not to be introspected or modified (even as a copy)
-var ExternalMatchmakingCService_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "bricks.external.v1.matchmaking.ExternalMatchmakingCService",
-	HandlerType: (*ExternalMatchmakingCServiceServer)(nil),
-	Methods:     []grpc.MethodDesc{},
-	Streams: []grpc.StreamDesc{
-		{
-			StreamName:    "Session",
-			Handler:       _ExternalMatchmakingCService_Session_Handler,
-			ServerStreams: true,
+			Handler:       _ExternalMatchmakingSyncedPoolService_SyncPool_Handler,
 			ClientStreams: true,
 		},
 	},

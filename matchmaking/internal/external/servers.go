@@ -15,8 +15,8 @@ import (
 
 // poolTracker keeps the latest pool snapshot received through a sync channel.
 // Versions are monotonic; older or equal snapshots are ignored. The tracker
-// is shared by the A1 and C reference servers, the two shapes whose pool
-// views arrive over a stream rather than with each request.
+// backs the reference server, whose pool view arrives over a stream rather
+// than with each request.
 type poolTracker struct {
 	mu      sync.Mutex
 	pool    *externalv1.MatchPool
@@ -84,7 +84,8 @@ func (o serverOptions) wait() {
 	time.Sleep(o.delayMin + time.Duration(rand.Int64N(span+1)))
 }
 
-// A1Server is the reference implementation of candidate shape A1: a unary
+// A1Server is the reference implementation of the external matchmaking
+// contract (the wire shape the benchmark selected as A1): a unary
 // SubmitPlayer per player plus a client-streaming SyncPool through which
 // Bricks pushes pool updates immediately on acceptance. The server decides
 // each player against the pool it last saw and returns the proposal the
@@ -92,7 +93,7 @@ func (o serverOptions) wait() {
 // synchronization; the pool view may be stale and Bricks validates the
 // proposal.
 type A1Server struct {
-	externalv1.UnimplementedExternalMatchmakingA1ServiceServer
+	externalv1.UnimplementedExternalMatchmakingSyncedPoolServiceServer
 	core *PoolMatchmaker
 	pool poolTracker
 	opts serverOptions
@@ -128,179 +129,5 @@ func (s *A1Server) SyncPool(stream grpc.ClientStreamingServer[externalv1.SyncPoo
 			return err
 		}
 		s.pool.apply(req.GetPool())
-	}
-}
-
-// A2Server is the reference implementation of candidate shape A2: a unary
-// submission with the pool piggybacked on every request. Each request
-// therefore carries a fresh pool snapshot by construction; the server keeps
-// no stream state beyond its decision core.
-type A2Server struct {
-	externalv1.UnimplementedExternalMatchmakingA2ServiceServer
-	core *PoolMatchmaker
-	opts serverOptions
-}
-
-// NewA2Server creates an A2 reference server with a decision core sized to
-// matchSize.
-func NewA2Server(matchSize int, opts ...ServerOption) *A2Server {
-	return &A2Server{core: NewPoolMatchmaker(matchSize), opts: resolveServerOptions(opts)}
-}
-
-// SubmitPlayerWithPool decides the submitted player against the pool snapshot
-// carried on the request and returns the proposal immediately.
-func (s *A2Server) SubmitPlayerWithPool(_ context.Context, req *externalv1.SubmitPlayerWithPoolRequest) (*externalv1.SubmitPlayerWithPoolResponse, error) {
-	s.opts.wait() // external-service response latency, if configured
-	update, err := s.core.Decide(req.GetPlayer(), req.GetPool())
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-	return &externalv1.SubmitPlayerWithPoolResponse{Update: update}, nil
-}
-
-// BServer is the reference implementation of candidate shape B: batch
-// submission. Bricks groups players into batches (batch size and wait
-// deadline are worker-side controls) and submits each batch with a pool
-// snapshot; the server returns one proposal per player, each the instant its
-// decision is made.
-type BServer struct {
-	externalv1.UnimplementedExternalMatchmakingBServiceServer
-	core *PoolMatchmaker
-	opts serverOptions
-}
-
-// NewBServer creates a B reference server with a decision core sized to
-// matchSize.
-func NewBServer(matchSize int, opts ...ServerOption) *BServer {
-	return &BServer{core: NewPoolMatchmaker(matchSize), opts: resolveServerOptions(opts)}
-}
-
-// SubmitBatch decides every player in the batch against the pool snapshot
-// and returns the proposals in submission order.
-func (s *BServer) SubmitBatch(_ context.Context, req *externalv1.SubmitBatchRequest) (*externalv1.SubmitBatchResponse, error) {
-	s.opts.wait() // one service-latency hit covers the whole batch
-	updates := make([]*externalv1.ProposedMatchUpdate, 0, len(req.GetPlayers()))
-	for _, player := range req.GetPlayers() {
-		update, err := s.core.Decide(player, req.GetPool())
-		if err != nil {
-			return nil, status.Error(codes.Internal, err.Error())
-		}
-		updates = append(updates, update)
-	}
-	return &externalv1.SubmitBatchResponse{Updates: updates}, nil
-}
-
-// CServer is the reference implementation of candidate shape C: a
-// bidirectional session. One long-lived stream multiplexes player
-// submissions and pool updates; the server returns each proposal the instant
-// its decision is made. Pool updates are applied in stream order — a pool
-// update always lands before the players submitted after it — while player
-// decisions run concurrently: one player's decision time (including the
-// simulated service latency) must not block the session. Proposals carry the
-// player they seat, so they may come back in any order.
-type CServer struct {
-	externalv1.UnimplementedExternalMatchmakingCServiceServer
-	core *PoolMatchmaker
-	pool poolTracker
-	opts serverOptions
-}
-
-// NewCServer creates a C reference server with a decision core sized to
-// matchSize.
-func NewCServer(matchSize int, opts ...ServerOption) *CServer {
-	return &CServer{core: NewPoolMatchmaker(matchSize), opts: resolveServerOptions(opts)}
-}
-
-// Session multiplexes player submissions and pool updates over one
-// bidirectional stream, answering each player with its proposal. Received
-// requests are read on the session goroutine: pool updates are applied
-// inline (a fast push path with no decision to delay), and each player
-// submission is handed to a decision goroutine that simulates the service's
-// decision time before proposing a placement. A single sender goroutine owns
-// the stream's send direction, so out-of-order decisions are answered without
-// racing stream.Send.
-func (s *CServer) Session(stream grpc.BidiStreamingServer[externalv1.SessionRequest, externalv1.SessionResponse]) error {
-	// done is closed when the session ends: in-flight decisions and the
-	// sender goroutine abandon their work instead of leaking.
-	done := make(chan struct{})
-	defer close(done)
-
-	// reqs carries received requests to the dispatch loop; recvErr reports
-	// the stream's terminal error (io.EOF on a clean client half-close).
-	reqs := make(chan *externalv1.SessionRequest, 64)
-	recvErr := make(chan error, 1)
-	go func() {
-		defer close(reqs)
-		for {
-			req, err := stream.Recv()
-			if err != nil {
-				recvErr <- err
-				return
-			}
-			reqs <- req
-		}
-	}()
-
-	// One sender owns stream.Send: concurrent decisions complete out of
-	// order and the stream requires a single writer.
-	responses := make(chan *externalv1.SessionResponse, 64)
-	sendErr := make(chan error, 1)
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case resp := <-responses:
-				if err := stream.Send(resp); err != nil {
-					sendErr <- err
-					return
-				}
-			}
-		}
-	}()
-
-	for {
-		select {
-		case req, ok := <-reqs:
-			if !ok {
-				err := <-recvErr
-				if err == io.EOF {
-					return nil
-				}
-				return err
-			}
-			switch msg := req.GetMessage().(type) {
-			case *externalv1.SessionRequest_Pool:
-				// Pool updates land in stream order, before the players
-				// submitted after them. No delay: the sync path has no
-				// decision to make.
-				s.pool.apply(msg.Pool)
-			case *externalv1.SessionRequest_Player:
-				// Decide off the session goroutine: the simulated service
-				// latency (how long this placement takes to determine) and
-				// the decision run concurrently with every other submission.
-				go func(player *externalv1.PlayerInfo) {
-					s.opts.wait() // external-service decision latency, if configured
-					update, err := s.core.Decide(player, s.pool.snapshot())
-					if err != nil {
-						// The shared core never fails; a decision error
-						// ends the session and abandons in-flight
-						// submissions (as the sequential implementation
-						// returned the error).
-						select {
-						case sendErr <- err:
-						case <-done:
-						}
-						return
-					}
-					select {
-					case responses <- &externalv1.SessionResponse{Update: update}:
-					case <-done:
-					}
-				}(msg.Player)
-			}
-		case err := <-sendErr:
-			return err
-		}
 	}
 }

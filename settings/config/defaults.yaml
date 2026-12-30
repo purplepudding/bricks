@@ -1,6 +1,6 @@
 name: settings
 servingAddr: ":8080"
-observabilityEnabled: true
+observabilityenabled: true
 
 valkey:
   addr: settings-valkey:6379

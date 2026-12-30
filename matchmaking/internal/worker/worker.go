@@ -9,6 +9,11 @@ import (
 
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Guardrail rejection reasons counted by the worker.
@@ -44,6 +49,12 @@ type Worker struct {
 	bus     core.MatchmakingBus
 	decider MatchDecider
 	cfg     WorkerConfig
+
+	// tracer and metrics instrument the decision flow (design D4/D5). With
+	// no OTel provider installed — export disabled — they are no-ops and
+	// the instrumentation paths cost nothing.
+	tracer  trace.Tracer
+	metrics workerMetrics
 
 	// pool is the common match pool backing the worker when set (fleet
 	// deployments share one pool across matchmaker instances); it is
@@ -83,6 +94,8 @@ func NewWorker(bus core.MatchmakingBus, decider MatchDecider, cfg WorkerConfig, 
 		bus:         bus,
 		decider:     decider,
 		cfg:         cfg,
+		tracer:      otel.Tracer(observabilityScope),
+		metrics:     newWorkerMetrics(),
 		inFlight:    make(map[string]core.Player),
 		seated:      make(map[string]struct{}),
 		retries:     make(map[string]int),
@@ -146,10 +159,39 @@ func (w *Worker) Run(ctx context.Context) error {
 
 		go func(player core.Player, pool *externalv1.MatchPool) {
 			defer func() { <-limits }()
+
+			// One span per decision; the external delegation (when the seam
+			// is active) runs as its child inside the decider.
+			ctx, span := w.tracer.Start(ctx, "matchmaking.decide",
+				trace.WithAttributes(
+					attribute.String("matchmaking.player.id", player.ID),
+					attribute.Int64("matchmaking.pool.version", int64(pool.GetVersion())),
+				))
+
+			// Pool version lag at decision time: the gap between the
+			// worker's current version and the newest one the decider has
+			// pushed to the external service. Deciders that do not report
+			// a pushed version (the local strategy) record zero.
+			lag := int64(0)
+			if reporter, ok := w.decider.(poolVersionReporter); ok {
+				if pushed := reporter.LastPushedPoolVersion(); pool.GetVersion() > pushed {
+					lag = int64(pool.GetVersion() - pushed)
+				}
+			}
+			w.metrics.versionLag.Record(ctx, lag)
+
+			start := time.Now()
 			proposal, err := w.decider.Decide(ctx, player, pool)
+			if err == nil {
+				// Decider round-trip latency (successful decisions; failures
+				// are counted by external.call_errors instead).
+				w.metrics.duration.Record(ctx, float64(time.Since(start).Microseconds())/1000)
+			}
+
 			select {
-			case results <- decisionResult{player: player, proposal: proposal, err: err}:
+			case results <- decisionResult{player: player, proposal: proposal, err: err, span: span}:
 			case <-ctx.Done():
+				span.End()
 			}
 		}(player, pool)
 	}
@@ -160,6 +202,11 @@ type decisionResult struct {
 	player   core.Player
 	proposal *externalv1.ProposedMatchUpdate
 	err      error
+
+	// span is the decision's trace span. The applier ends it with the
+	// outcome once validation has run, so the span covers the full
+	// decision lifecycle (delegation + validation).
+	span trace.Span
 }
 
 // applyResults validates and applies decision outcomes serially, keeping the
@@ -184,11 +231,25 @@ func (w *Worker) applyResults(ctx context.Context, results <-chan decisionResult
 // merged tracked match reaches the configured match size, so every player
 // receives exactly one match result.
 func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
+	// finish records the decision's outcome on its span and ends it. An
+	// error outcome also records the error and sets the span status; spans
+	// are per-decision and never shared, so a failed call never breaks
+	// tracing of subsequent decisions.
+	finish := func(outcome string, err error) {
+		res.span.SetAttributes(attribute.String("matchmaking.decision.outcome", outcome))
+		if err != nil {
+			res.span.RecordError(err)
+			res.span.SetStatus(codes.Error, err.Error())
+		}
+		res.span.End()
+	}
+
 	w.mu.Lock()
 	if res.err != nil {
 		// External service failure: log with context, do not publish, continue.
 		w.unmarkInFlightLocked(res.player.ID)
 		w.mu.Unlock()
+		finish("error", res.err)
 		slog.Error("matchmaking decision failed; player not matched",
 			"player", res.player.ID, "err", res.err)
 		return
@@ -197,8 +258,9 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 	reason := w.validateProposalLocked(res.player, res.proposal)
 	if reason != "" {
 		w.unmarkInFlightLocked(res.player.ID)
-		requeue := w.prepareRejectionLocked(res.player, reason)
+		requeue := w.prepareRejectionLocked(ctx, res.player, reason)
 		w.mu.Unlock()
+		finish("rejected:"+reason, nil)
 		if requeue != nil {
 			if err := w.bus.EnqueuePlayer(ctx, *requeue); err != nil {
 				slog.Error("failed to re-enqueue player after proposal rejection",
@@ -217,8 +279,9 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 		// then dropped as timed out. The player is no longer awaiting a
 		// decision, so release its in-flight claim.
 		w.unmarkInFlightLocked(res.player.ID)
-		requeue := w.prepareRejectionLocked(res.player, mergeReason)
+		requeue := w.prepareRejectionLocked(ctx, res.player, mergeReason)
 		w.mu.Unlock()
+		finish("rejected:"+mergeReason, nil)
 		if requeue != nil {
 			if err := w.bus.EnqueuePlayer(ctx, *requeue); err != nil {
 				slog.Error("failed to re-enqueue player after pool rejection",
@@ -232,11 +295,27 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 	w.unmarkInFlightLocked(res.player.ID)
 	w.mu.Unlock()
 
+	if id := res.proposal.GetMatchId(); id != "" {
+		res.span.SetAttributes(attribute.String("matchmaking.match.id", id))
+	}
+	finish("accepted", nil)
+
 	if publish {
 		// Players in the match receive the result.
 		if err := w.bus.PublishMatch(ctx, match); err != nil {
 			slog.Error("failed to publish match", "match", match.MatchId, "err", err)
 		}
+		// The match is published: every seated player is matched, counted
+		// individually, and their enqueue-to-publish wait ends. Wait time is
+		// preserved across re-enqueues, so CreatedAt is the original enqueue.
+		matched := 0
+		for _, party := range match.Parties {
+			matched += len(party)
+			for _, p := range party {
+				w.metrics.timeToMatch.Record(ctx, float64(time.Since(p.CreatedAt).Microseconds())/1000)
+			}
+		}
+		w.metrics.matched.Add(ctx, int64(matched))
 	}
 	// Propagate the updated pool immediately on acceptance (never a periodic
 	// sweep): refresh the waiting-player snapshot and advance the pool version.
@@ -437,8 +516,11 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 // prepareRejectionLocked counts the rejection and decides the player's fate:
 // re-enqueue preserving CreatedAt while under the retry cap, otherwise drop
 // as timed out (existing leaver semantics apply; the player is not published).
-func (w *Worker) prepareRejectionLocked(player core.Player, reason string) *core.Player {
+func (w *Worker) prepareRejectionLocked(ctx context.Context, player core.Player, reason string) *core.Player {
 	w.rejections[reason]++
+	// Mirror the in-process counter on the OTel counter at the same
+	// increment point (design D5).
+	w.metrics.rejections.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", reason)))
 
 	attempts := w.retries[player.ID]
 	if attempts >= w.maxRetries() {

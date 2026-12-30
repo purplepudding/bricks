@@ -10,10 +10,10 @@ import (
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
 )
 
-// Config is the benchmark load profile. The core design (D9) is a fleet:
-// every pattern runs under N independent matchmaker instances sharing one
-// player queue and one common match pool; the profile is a fixed player
-// count at a fixed arrival rate, tuned during the spike.
+// Config is the benchmark load profile. The core design is a fleet: the run
+// executes under N independent matchmaker instances sharing one player queue
+// and one common match pool; the profile is a fixed player count at a fixed
+// arrival rate, tuned during the spike.
 type Config struct {
 	// Players is the total number of players submitted.
 	Players int
@@ -30,10 +30,6 @@ type Config struct {
 	// timed out); tests asserting full seating raise the headroom so
 	// fleet race churn cannot truncate the happy path.
 	MaxRetries int32
-	// BatchSize and MaxWait are the worker-side batch controls for the B
-	// pattern (ignored by the other adapters).
-	BatchSize int
-	MaxWait   time.Duration
 	// RunTimeout caps the whole run; players still waiting when it expires
 	// are reported as unmatched. A run also ends early when the fleet goes
 	// quiescent (empty queue, no in-flight decisions): the remaining players
@@ -42,7 +38,7 @@ type Config struct {
 	RunTimeout time.Duration
 }
 
-// Result is the per-pattern metric set collected from one benchmark run.
+// Result is the metric set collected from one benchmark run.
 type Result struct {
 	Pattern string
 	// Players is the total number submitted; Matched is how many received a
@@ -83,9 +79,10 @@ type Result struct {
 	// is total rejections divided by players.
 	Rejections    map[string]int64
 	RejectionRate float64
-	// PoolLagAvg and PoolLagMax report the A1 version lag at decision time
-	// (worker pool version minus last version pushed to the service); zero
-	// for patterns that carry the pool with every request or session.
+	// PoolLagAvg and PoolLagMax report the version lag at decision time
+	// (worker pool version minus last version pushed to the service) for
+	// deciders that decide against an asynchronously synced pool view; zero
+	// for deciders that carry the pool with every request.
 	PoolLagAvg float64
 	PoolLagMax uint64
 }

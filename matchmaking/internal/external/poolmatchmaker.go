@@ -7,19 +7,18 @@ import (
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 )
 
-// PoolMatchmaker is the shared decision core used by all four reference
-// external implementations and every fleet instance: it seats players into
-// open matches up to match_size and opens a new match when none has room.
-// The benchmark harness and the reference servers share one policy so the
-// measured differences come from the transport pattern, not from different
-// matchmakers.
+// PoolMatchmaker is the shared decision core used by the reference external
+// implementation and every fleet instance: it seats players into open matches
+// up to match_size and opens a new match when none has room. The benchmark
+// harness and the reference server share one policy so the measured behavior
+// comes from the transport pattern, not from different matchmakers.
 //
-// The core's pool view comes from the snapshots it is given (per request,
-// per stream, or via a sync channel) and may be stale; Bricks validates every
-// proposal it accepts. The core additionally tracks the matches it proposed
-// so it does not lose track of seats between confirmations. Match ids are
-// uuids, so identifiers never collide across instances and every instance can
-// reference any match in the common pool.
+// The core's pool view comes from the snapshots pushed over the sync stream
+// and may be stale; Bricks validates every proposal it accepts. The core
+// additionally tracks the matches it proposed so it does not lose track of
+// seats between confirmations. Match ids are uuids, so identifiers never
+// collide across instances and every instance can reference any match in the
+// common pool.
 type PoolMatchmaker struct {
 	matchSize int
 
