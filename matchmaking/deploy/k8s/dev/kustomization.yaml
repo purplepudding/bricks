@@ -11,4 +11,4 @@ configMapGenerator:
       - allocator-worker.env
 images:
   - name: ghcr.io/purplepudding/bricks/matchmaking
-    newTag: v0.28.0
+    newTag: v0.29.0
