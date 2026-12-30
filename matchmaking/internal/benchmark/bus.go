@@ -71,8 +71,23 @@ func (b *harnessBus) PublishMatch(_ context.Context, match core.Match) error {
 	return nil
 }
 
-func (b *harnessBus) SubscribeMatch(context.Context, string) (<-chan core.Match, error) {
+func (b *harnessBus) PublishMatchDissolved(_ context.Context, _ core.Match) error {
+	return nil
+}
+
+func (b *harnessBus) SubscribeMatch(context.Context, string) (<-chan core.MatchEvent, error) {
 	return nil, nil
+}
+
+func (b *harnessBus) EnqueueMatchAwaitingAllocation(_ context.Context, _ core.Match) error {
+	return nil
+}
+
+// DequeueMatchAwaitingAllocation is not implemented: the benchmark harness
+// runs the worker with allocation disabled, so the allocation queue is never
+// exercised.
+func (b *harnessBus) DequeueMatchAwaitingAllocation(ctx context.Context) (core.Match, error) {
+	return core.Match{}, ctx.Err()
 }
 
 func (b *harnessBus) RemovePlayer(_ context.Context, playerID string) error {

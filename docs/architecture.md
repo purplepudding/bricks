@@ -62,3 +62,31 @@ by pushing pool snapshots over a client-streaming synchronization RPC, validatin
 update before accepting it. The contract is implemented by third parties; the full implementer guide —
 contract surface, stream lifecycle, validation, failure handling, and observability expectations — lives
 in [docs/external-matchmaking.md](external-matchmaking.md).
+
+## External Server Allocation
+
+Match completion is two-stage: a match publishes only once its game server is known. When an allocator
+address is configured, the matchmaking worker enqueues completed matches onto a durable allocation
+queue (a JetStream stream mirroring the players queue's conventions) instead of publishing them, and a
+standalone allocator worker (`matchmaking/cmd/allocator-worker`, mirroring the matchmaking worker)
+dequeues each match, calls the external allocator, attaches the returned server endpoint to the match,
+and publishes the result to every seated player. The allocator worker keeps at most one in-flight
+allocation per match, retries a failing call a bounded number of times, and reports its work through
+spans and metrics under the `matchmaking-allocator` service name. When allocation fails persistently the
+match dissolves: every seated player is re-enqueued with a fresh wait budget and informed on their open
+`RequestMatch` stream (`MatchDissolved`), after which matchmaking proceeds as normal — no client
+reconnect logic required.
+
+The allocation contract itself (`bricks.external.v1.allocator`) is implemented externally and
+independently of match composition: it is a single unary RPC that takes the match's information and
+returns the match with its allocated server endpoint, echoing the match id back so Bricks can verify the
+response answers the allocation it issued. Bricks only requests an endpoint — placement policy (which
+server, which region, capacity, lifecycle) is entirely the external service's concern — and the contract
+obliges implementations to allocate at most one server per match, since queue redelivery can repeat an
+allocation request. The full implementer guide — request/response semantics, the idempotency obligation,
+failure handling, and observability expectations — lives in
+[docs/external-server-allocation.md](external-server-allocation.md).
+
+With no allocator address configured, the system degrades gracefully and the allocation stage does not
+exist: completed matches publish immediately with no server attached, exactly as before allocation
+existed, and the allocator worker exits without starting.

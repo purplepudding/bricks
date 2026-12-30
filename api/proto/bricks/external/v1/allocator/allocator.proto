@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+// Package bricks.external.v1.allocator defines Bricks' second externally
+// implemented API: the contract under which a third-party server allocation
+// service assigns a game server endpoint to a completed match.
+//
+// Contract semantics for external implementers:
+//
+//   - This is internal-network traffic between Bricks and the allocator,
+//     never player-facing, so it carries no google.api.http annotations.
+//   - Player information is read-only input, reusing PlayerInfo from the
+//     external matchmaking contract (identity, address, latency, region,
+//     enqueue time); implementations MUST NOT expect to modify Bricks state
+//     through these fields.
+//   - Idempotency obligation: matches are delivered from Bricks' durable
+//     allocation queue at least once, so the match identity is the
+//     allocation key and implementations SHALL allocate at most one server
+//     per match_id — a repeated allocation request for the same match MUST
+//     return the already-allocated server rather than allocate a second one.
+//   - Failure expectations: bound your own work and prefer a timely error
+//     over a hang; Bricks imposes no per-call deadline. Failed allocations
+//     are retried up to a bounded cap, after which the match dissolves and
+//     its players return to matchmaking.
+//
+// The full implementer guide — request/response semantics, the idempotency
+// obligation, failure handling, and observability expectations — lives in
+// docs/external-server-allocation.md.
+package bricks.external.v1.allocator;
+
+option go_package = "bricks/external/v1/allocator";
+
+import "bricks/external/v1/matchmaking/matchmaking.proto";
+
+// Server is the game server endpoint allocated for a match. It is
+// intentionally minimal and extensible — address, region, capacity, ... can
+// be added later without breaking callers, mirroring Bricks' own core
+// server record.
+message Server {
+  // Name of the allocated server.
+  string name = 1;
+  // Network address the match connects to, host:port.
+  string address = 2;
+}
+
+// AllocateServerRequest carries one completed match awaiting server
+// allocation: the match's identity — also the allocation key — and its
+// seated players as read-only input.
+message AllocateServerRequest {
+  // Identity of the match awaiting allocation; the idempotency key.
+  string match_id = 1;
+  // Players seated in the match; read-only input.
+  repeated bricks.external.v1.matchmaking.PlayerInfo players = 2;
+}
+
+// AllocateServerResponse carries the match back with its allocated server.
+// The match_id is echoed so the caller verifies the response answers the
+// allocation it issued, and so the idempotency key is explicit on both
+// sides of the wire. The response carries placement, not state: Bricks
+// holds the authoritative roster.
+message AllocateServerResponse {
+  // Identity of the allocated match, echoed from the request.
+  string match_id = 1;
+  // The server endpoint allocated for the match.
+  Server server = 2;
+}
+
+// ServerAllocatorService is the single external server allocation contract:
+// a unary AllocateServer RPC per completed match. Bricks enqueues full
+// matches awaiting allocation onto a durable queue; its allocator worker
+// dequeues them, calls this service, attaches the returned server, and
+// publishes the match result to every seated player.
+service ServerAllocatorService {
+  // AllocateServer assigns a game server endpoint to a completed match.
+  // The request carries the match identity (the allocation key) and its
+  // seated players; the response carries the match back with its allocated
+  // server. Because delivery from the queue is at least once, the service
+  // MUST allocate at most one server per match_id: a repeated request for
+  // the same match SHALL return the already-allocated server rather than
+  // allocate a second one.
+  rpc AllocateServer(AllocateServerRequest) returns (AllocateServerResponse);
+}

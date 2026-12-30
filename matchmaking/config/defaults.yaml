@@ -16,5 +16,11 @@ worker_concurrency: 1
 # match-resolution strategy. Set to an external service address to enable.
 external_addr: ""
 
+# Empty: server allocation is disabled and completed matches publish without
+# a server. Set to an external allocator address to enable: full matches are
+# queued for allocation and published once a server is allocated.
+allocator_addr: ""
+allocator_concurrency: 1
+
 leaver_timeout: 30s
 leaver_patchiness: 5s

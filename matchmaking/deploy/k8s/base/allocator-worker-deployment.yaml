@@ -1,0 +1,38 @@
+# Allocator worker: consumes completed matches from the allocation queue,
+# allocates a game server through the external allocator, and publishes each
+# match to its seated players. It serves no port — there is no Service
+# object; the matchmaking service reaches the allocated server through the
+# match result, and the worker is reached through the NATS allocation queue.
+#
+# Config gate (design D6): with allocator_addr unset the worker exits without
+# starting — allocation is disabled and completed matches publish directly
+# from the matchmaking worker. allocator_addr is configured through the
+# settings service (the BRICKS_ env mapper dot-ifies underscores and cannot
+# carry the key — see allocator-worker.env).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: allocator-worker
+  namespace: bricks
+  labels:
+    app: allocator-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: allocator-worker
+  template:
+    metadata:
+      name: allocator-worker
+      labels:
+        app: allocator-worker
+    spec:
+      containers:
+        - name: allocator-worker
+          # Built from ./matchmaking/cmd/allocator-worker (ko).
+          image: ghcr.io/purplepudding/bricks/allocator-worker:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: allocator-worker-config
+      restartPolicy: Always

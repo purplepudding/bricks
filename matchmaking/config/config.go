@@ -24,4 +24,12 @@ type Config struct {
 	// worker submits players to through the decider seam. Empty means the
 	// seam is disabled and only the local strategy runs.
 	ExternalAddr string `koanf:"external_addr"`
+	// AllocatorAddr is the address of the external server allocation service
+	// completed matches are allocated through. Empty means allocation is
+	// disabled: matches publish without a server and the allocator worker
+	// is not started.
+	AllocatorAddr string `koanf:"allocator_addr"`
+	// AllocatorConcurrency bounds the allocation calls the allocator worker
+	// keeps in flight; zero or negative selects the default (1).
+	AllocatorConcurrency int32 `koanf:"allocator_concurrency"`
 }

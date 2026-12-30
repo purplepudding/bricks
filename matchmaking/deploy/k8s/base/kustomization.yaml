@@ -1,3 +1,4 @@
 resources:
   - deployment.yaml
   - service.yaml
+  - allocator-worker-deployment.yaml

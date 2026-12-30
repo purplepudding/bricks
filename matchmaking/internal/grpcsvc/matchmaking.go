@@ -82,50 +82,83 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 		return s.reportError(span, err)
 	}
 
-	// Wait for either a match result from the matchmaker or a match notification from the bus
-	select {
-	case <-ctx.Done():
-		// Stream closed (client disconnect) - clean up leaver
-		s.bus.RemovePlayer(ctx, playerID)
-		return s.reportError(span, ctx.Err())
-	case <-matchChan:
-		// Match received via NATS subscription - send MatchFound response
-		match := <-matchChan
-		var players []*matchmakingv1.Player
-		for _, p := range match.Parties {
-			for _, player := range p {
+	// Wait for match events from the bus. The stream stays open across
+	// dissolution signals: a dissolved player is back in the queue and their
+	// next match result arrives on this same subscription, so no client
+	// reconnect logic is required.
+	for {
+		select {
+		case <-ctx.Done():
+			// Stream closed (client disconnect) - clean up leaver
+			s.bus.RemovePlayer(ctx, playerID)
+			return s.reportError(span, ctx.Err())
+		case event := <-matchChan:
+			if event.Dissolved {
+				// The match dissolved (e.g. server allocation failed): signal
+				// the player and keep waiting — they have been re-enqueued
+				// with a fresh wait budget and the next match arrives here.
+				err = svr.Send(&matchmakingv1.RequestMatchResponse{
+					Update: &matchmakingv1.RequestMatchResponse_MatchDissolved{
+						MatchDissolved: &matchmakingv1.MatchDissolved{
+							MatchId: event.Match.MatchId,
+						},
+					},
+				})
+				if err != nil {
+					return s.reportError(span, err)
+				}
+				continue
+			}
+			// Match received via subscription - send MatchFound response
+			// carrying the allocated server. A zero-value event (the stub
+			// subscription ends without delivering) sends the empty result
+			// and closes the stream, preserving the enrollment flow's
+			// existing behavior.
+			match := event.Match
+			var players []*matchmakingv1.Player
+			for _, p := range match.Parties {
+				for _, player := range p {
+					players = append(players, &matchmakingv1.Player{
+						Id: player.ID,
+					})
+				}
+			}
+			var server *matchmakingv1.Server
+			if match.Server.Name != "" || match.Server.Address != "" {
+				server = &matchmakingv1.Server{
+					Name:    match.Server.Name,
+					Address: match.Server.Address,
+				}
+			}
+
+			return svr.Send(&matchmakingv1.RequestMatchResponse{
+				Update: &matchmakingv1.RequestMatchResponse_MatchFound{
+					MatchFound: &matchmakingv1.MatchFound{
+						MatchId: match.MatchId,
+						Players: players,
+						Server:  server,
+					},
+				},
+			})
+		case result := <-resChan:
+			var players []*matchmakingv1.Player
+			for _, p := range result {
 				players = append(players, &matchmakingv1.Player{
-					Id: player.ID,
+					Id: p.ID,
 				})
 			}
-		}
 
-		return svr.Send(&matchmakingv1.RequestMatchResponse{
-			Update: &matchmakingv1.RequestMatchResponse_MatchFound{
-				MatchFound: &matchmakingv1.MatchFound{
-					MatchId: match.MatchId,
-					Players: players,
+			//TODO we have a match at this point but we should also wait for a server.
+
+			return svr.Send(&matchmakingv1.RequestMatchResponse{
+				Update: &matchmakingv1.RequestMatchResponse_MatchFound{
+					MatchFound: &matchmakingv1.MatchFound{
+						MatchId: uuid.New().String(),
+						Players: players,
+					},
 				},
-			},
-		})
-	case result := <-resChan:
-		var players []*matchmakingv1.Player
-		for _, p := range result {
-			players = append(players, &matchmakingv1.Player{
-				Id: p.ID,
 			})
 		}
-
-		//TODO we have a match at this point but we should also wait for a server.
-
-		return svr.Send(&matchmakingv1.RequestMatchResponse{
-			Update: &matchmakingv1.RequestMatchResponse_MatchFound{
-				MatchFound: &matchmakingv1.MatchFound{
-					MatchId: uuid.New().String(),
-					Players: players,
-				},
-			},
-		})
 	}
 }
 

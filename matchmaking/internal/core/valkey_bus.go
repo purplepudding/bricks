@@ -28,9 +28,24 @@ func (b *ValkeyBus) PublishMatch(ctx context.Context, match Match) error {
 	return nil
 }
 
+// PublishMatchDissolved is a no-op stub.
+func (b *ValkeyBus) PublishMatchDissolved(ctx context.Context, match Match) error {
+	return nil
+}
+
 // SubscribeMatch returns an empty channel as it's not implemented in the stub.
-func (b *ValkeyBus) SubscribeMatch(ctx context.Context, playerID string) (<-chan Match, error) {
-	return make(chan Match), nil
+func (b *ValkeyBus) SubscribeMatch(ctx context.Context, playerID string) (<-chan MatchEvent, error) {
+	return make(chan MatchEvent), nil
+}
+
+// EnqueueMatchAwaitingAllocation is a no-op stub.
+func (b *ValkeyBus) EnqueueMatchAwaitingAllocation(ctx context.Context, match Match) error {
+	return nil
+}
+
+// DequeueMatchAwaitingAllocation returns an error as it's not implemented in the stub.
+func (b *ValkeyBus) DequeueMatchAwaitingAllocation(ctx context.Context) (Match, error) {
+	return Match{}, fmt.Errorf("not implemented: ValkeyBus.DequeueMatchAwaitingAllocation")
 }
 
 // RemovePlayer is a no-op stub for the Valkey bus placeholder.

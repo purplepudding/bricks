@@ -13,13 +13,18 @@ message RequestMatchResponse {
   oneof update {
     AwaitingMatch awaiting_match = 1;
     MatchFound match_found = 2;
+    // match_dissolved is additive: a match the player was in was dissolved
+    // (e.g. server allocation failed); the player is back in the queue and
+    // the stream stays open for their next match result.
+    MatchDissolved match_dissolved = 3;
   }
 }
 
 message AwaitingMatch {}
 
 message Server {
-  string name = 1; // Extensible server object; more fields can be added later
+  string name = 1;    // Extensible server object; more fields can be added later
+  string address = 2; // Network address the match connects to, host:port
 }
 
 message Match {
@@ -30,6 +35,14 @@ message Match {
 message MatchFound {
   string match_id = 1;
   repeated Player players = 2;
+  Server server = 3; // Server the match is placed on; absent when unassigned
+}
+
+// MatchDissolved signals that the match was dissolved and the player is back
+// in the matchmaking queue; the stream stays open and will deliver the next
+// match result.
+message MatchDissolved {
+  string match_id = 1; // Identifier of the dissolved match
 }
 
 message Player {

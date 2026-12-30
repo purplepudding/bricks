@@ -63,6 +63,10 @@ func main() {
 		NATSURL:          cfg.NATS.URL,
 		LeaverTimeout:    leaverTimeout,
 		LeaverPatchiness: leaverPatchiness,
+		// Empty disables allocation (design D6): completed matches publish
+		// directly. The allocator worker runs separately and consumes the
+		// allocation queue.
+		AllocatorAddr: cfg.AllocatorAddr,
 	}
 
 	// Wire the match decider seam. An empty external address disables the

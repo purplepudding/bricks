@@ -17,6 +17,12 @@ type fakeBus struct {
 	players   chan core.Player
 	published chan core.Match
 
+	// allocations carries matches the worker enqueued for server allocation
+	// instead of publishing them (allocation-enabled mode).
+	allocations chan core.Match
+	// dissolved carries matches whose dissolution was signaled.
+	dissolved chan core.Match
+
 	// requeued records players re-enqueued after a proposal rejection.
 	mu       sync.Mutex
 	requeued []core.Player
@@ -56,8 +62,35 @@ func (f *fakeBus) PublishMatch(ctx context.Context, match core.Match) error {
 	}
 }
 
-func (f *fakeBus) SubscribeMatch(ctx context.Context, playerID string) (<-chan core.Match, error) {
+func (f *fakeBus) PublishMatchDissolved(ctx context.Context, match core.Match) error {
+	select {
+	case f.dissolved <- match:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *fakeBus) SubscribeMatch(ctx context.Context, playerID string) (<-chan core.MatchEvent, error) {
 	return nil, nil
+}
+
+func (f *fakeBus) EnqueueMatchAwaitingAllocation(ctx context.Context, match core.Match) error {
+	select {
+	case f.allocations <- match:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *fakeBus) DequeueMatchAwaitingAllocation(ctx context.Context) (core.Match, error) {
+	select {
+	case m := <-f.allocations:
+		return m, nil
+	case <-ctx.Done():
+		return core.Match{}, ctx.Err()
+	}
 }
 
 func (f *fakeBus) RemovePlayer(ctx context.Context, playerID string) error {
@@ -345,5 +378,188 @@ func TestWorker_SharedPoolSeatRaceRequeuesLoser(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("worker did not shut down after context cancellation")
 		}
+	}
+}
+
+// TestWorker_AllocationEnabledEnqueuesCompletedMatch verifies the
+// allocation-enabled accept path (design D5): a tracked match that reaches
+// the configured size is enqueued onto the allocation queue instead of
+// being published — it was already evicted from the fillable pool by
+// mergeAndSeatLocked — and the result arrives only once the allocator
+// worker has allocated a server and published.
+func TestWorker_AllocationEnabledEnqueuesCompletedMatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := &fakeBus{
+		players:     make(chan core.Player, 4),
+		published:   make(chan core.Match, 4),
+		allocations: make(chan core.Match, 4),
+	}
+
+	// Both players seat into tracked match "m1"; whichever acceptance fills
+	// it to the configured size completes the match.
+	decider := deciderFunc(func(_ context.Context, player core.Player, _ *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
+		return &externalv1.ProposedMatchUpdate{
+			MatchId:    "m1",
+			Placements: placements(player.ID),
+		}, nil
+	})
+
+	w := NewWorker(bus, decider, WorkerConfig{MatchSize: 2, Concurrency: 1, AllocatorAddr: "allocator.internal:8080"})
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	createdAt := time.Now()
+	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting, CreatedAt: createdAt}
+	bus.players <- core.Player{ID: "p2", State: core.PlayerWaiting, CreatedAt: createdAt}
+
+	// The completed match is enqueued for allocation...
+	select {
+	case match := <-bus.allocations:
+		assert.Equal(t, "m1", match.MatchId)
+		require.Len(t, match.Parties, 1)
+		require.Len(t, match.Parties[0], 2)
+		assert.ElementsMatch(t, []string{"p1", "p2"}, []string{match.Parties[0][0].ID, match.Parties[0][1].ID})
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the completed match to be enqueued")
+	}
+
+	// ...and not published: the result arrives only after allocation.
+	select {
+	case match := <-bus.published:
+		t.Fatalf("match must not be published while awaiting allocation: %v", match)
+	default:
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not shut down after context cancellation")
+	}
+}
+
+// TestWorker_DissolvedPlayerReEnqueuedIsRematched verifies players that come
+// back to matchmaking after a dissolution (design D7): the allocator worker's
+// dissolve re-enqueues seated players with a fresh wait budget, and the
+// matchmaking worker must match them again — the membership guardrail must
+// not reject them on the dissolved match's stale seated record.
+func TestWorker_DissolvedPlayerReEnqueuedIsRematched(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := &fakeBus{
+		players:     make(chan core.Player, 8),
+		published:   make(chan core.Match, 4),
+		allocations: make(chan core.Match, 8),
+	}
+
+	// Both players seat into tracked match "m1"; whichever acceptance fills
+	// it to the configured size completes the match.
+	decider := deciderFunc(func(_ context.Context, player core.Player, _ *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
+		return &externalv1.ProposedMatchUpdate{
+			MatchId:    "m1",
+			Placements: placements(player.ID),
+		}, nil
+	})
+
+	w := NewWorker(bus, decider, WorkerConfig{MatchSize: 2, Concurrency: 1, AllocatorAddr: "allocator.internal:8080"})
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	createdAt := time.Now()
+	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting, CreatedAt: createdAt}
+	bus.players <- core.Player{ID: "p2", State: core.PlayerWaiting, CreatedAt: createdAt}
+
+	// The completed match is enqueued for allocation...
+	select {
+	case match := <-bus.allocations:
+		assert.Equal(t, "m1", match.MatchId)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the completed match to be enqueued")
+	}
+
+	// ...then the match dissolves: both seated players come back on the
+	// players queue with a fresh wait budget — exactly what the allocator
+	// worker's dissolve does over the bus.
+	fresh := createdAt.Add(time.Second)
+	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting, CreatedAt: fresh}
+	bus.players <- core.Player{ID: "p2", State: core.PlayerWaiting, CreatedAt: fresh}
+
+	// The worker matches them again: the completed match is enqueued for
+	// allocation a second time — not rejected by the membership guardrail on
+	// the dissolved match's stale seated record.
+	select {
+	case match := <-bus.allocations:
+		assert.Equal(t, "m1", match.MatchId)
+		require.Len(t, match.Parties, 1)
+		require.Len(t, match.Parties[0], 2)
+	case <-time.After(2 * time.Second):
+		t.Fatal("dissolved players were not re-matched after re-enqueue")
+	}
+
+	// No membership rejection fired against the re-enqueued players.
+	assert.NotContains(t, w.RejectionsByReason(), reasonMembership)
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not shut down after context cancellation")
+	}
+}
+
+// TestWorker_AllocationDisabledPublishesCompletedMatch verifies the degraded
+// mode (design D6): with no allocator address configured, the same
+// completed-match scenario publishes directly — exactly the behavior before
+// allocation existed — and nothing is enqueued for allocation.
+func TestWorker_AllocationDisabledPublishesCompletedMatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := &fakeBus{
+		players:     make(chan core.Player, 4),
+		published:   make(chan core.Match, 4),
+		allocations: make(chan core.Match, 4),
+	}
+
+	decider := deciderFunc(func(_ context.Context, player core.Player, _ *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
+		return &externalv1.ProposedMatchUpdate{
+			MatchId:    "m1",
+			Placements: placements(player.ID),
+		}, nil
+	})
+
+	w := NewWorker(bus, decider, WorkerConfig{MatchSize: 2, Concurrency: 1})
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting}
+	bus.players <- core.Player{ID: "p2", State: core.PlayerWaiting}
+
+	select {
+	case match := <-bus.published:
+		assert.Equal(t, "m1", match.MatchId)
+		require.Len(t, match.Parties, 1)
+		require.Len(t, match.Parties[0], 2)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the completed match to publish")
+	}
+
+	select {
+	case match := <-bus.allocations:
+		t.Fatalf("no match may be enqueued for allocation when allocation is disabled: %v", match)
+	default:
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not shut down after context cancellation")
 	}
 }

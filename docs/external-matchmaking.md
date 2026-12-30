@@ -53,7 +53,9 @@ with:
   Note that completed matches may remain visible in snapshots: a full match
   (`party_count` equal to the configured match size) simply has no room.
 - **`PlayerPlacement`** — seats one player (`player_id`); `team_index` is
-  always 0 until a team or server allocator exists.
+  always 0 until a team or server allocator exists. Server placement for
+  completed matches is a separate contract — see the
+  [external server allocation guide](external-server-allocation.md).
 - **`ProposedMatchUpdate`** — a proposed placement decision: a `match_id` plus
   the `placements` this decision seats. Placements are a **delta**, not a full
   roster — Bricks merges them into the match on acceptance. An **empty

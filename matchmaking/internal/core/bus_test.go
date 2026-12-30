@@ -87,7 +87,7 @@ func TestNATSBus_PublishMatchDeliversToPlayerSubject(t *testing.T) {
 	match := Match{
 		MatchId: "match-1",
 		Parties: [][]Player{{player}},
-		Server:  Server{Name: "server-a"},
+		Server:  Server{Name: "server-a", Address: "10.0.0.1:7777"},
 	}
 	require.NoError(t, bus.PublishMatch(ctx, match))
 
@@ -98,6 +98,7 @@ func TestNATSBus_PublishMatchDeliversToPlayerSubject(t *testing.T) {
 	require.NoError(t, json.Unmarshal(msg.Data, &got))
 	assert.Equal(t, "match-1", got.MatchId)
 	assert.Equal(t, "server-a", got.Server.Name)
+	assert.Equal(t, "10.0.0.1:7777", got.Server.Address)
 	require.Len(t, got.Parties, 1)
 	assert.Equal(t, "player-1", got.Parties[0][0].ID)
 }
@@ -177,6 +178,87 @@ func TestNATSBus_ListQueuedPlayersEmptyQueue(t *testing.T) {
 	assert.Empty(t, players)
 }
 
+// TestNATSBus_EnqueueDequeueMatchAwaitingAllocation verifies the allocation
+// queue round-trip: an enqueued match is dequeued with its identity, roster,
+// and server intact, and an empty queue reports ErrNoMatchesAwaitingAllocation
+// rather than wedging.
+func TestNATSBus_EnqueueDequeueMatchAwaitingAllocation(t *testing.T) {
+	bus, _ := newEmbeddedJetStream(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	player := Player{ID: "player-1", State: PlayerMatched}
+	match := Match{
+		MatchId: "match-1",
+		Parties: [][]Player{{player}},
+		Server:  Server{Name: "server-a", Address: "10.0.0.1:7777"},
+	}
+	require.NoError(t, bus.EnqueueMatchAwaitingAllocation(ctx, match))
+
+	got, err := bus.DequeueMatchAwaitingAllocation(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, match.MatchId, got.MatchId)
+	assert.Equal(t, match.Server.Name, got.Server.Name)
+	assert.Equal(t, match.Server.Address, got.Server.Address)
+	require.Len(t, got.Parties, 1)
+	assert.Equal(t, "player-1", got.Parties[0][0].ID)
+
+	// The queue is drained: the next dequeue waits out its long-poll window
+	// and reports the queue empty. A short window keeps the test fast.
+	bus.allocFetchWait = 300 * time.Millisecond
+	_, err = bus.DequeueMatchAwaitingAllocation(ctx)
+	assert.ErrorIs(t, err, ErrNoMatchesAwaitingAllocation)
+}
+
+// TestNATSBus_AllocationStreamCreationIsIdempotent verifies a second bus on
+// the same JetStream server — as a fleet worker restart or a second allocator
+// instance would create — enqueues without error: stream and consumer creation
+// tolerate what already exists.
+func TestNATSBus_AllocationStreamCreationIsIdempotent(t *testing.T) {
+	bus, _ := newEmbeddedJetStream(t)
+	// A second bus sharing the same connection/server.
+	bus2 := NewNATSBus(bus.js)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	require.NoError(t, bus.EnqueueMatchAwaitingAllocation(ctx, Match{MatchId: "match-1"}))
+	require.NoError(t, bus2.EnqueueMatchAwaitingAllocation(ctx, Match{MatchId: "match-2"}))
+
+	got, err := bus2.DequeueMatchAwaitingAllocation(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, []string{"match-1", "match-2"}, got.MatchId)
+}
+
+// TestNATSBus_PublishMatchDissolvedDeliversToPlayerSubject verifies a
+// dissolution signal is delivered on each seated player's per-player subject,
+// carrying the dissolved match's identity.
+func TestNATSBus_PublishMatchDissolvedDeliversToPlayerSubject(t *testing.T) {
+	bus, nc := newEmbeddedJetStream(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sub, err := nc.SubscribeSync(fmt.Sprintf(dissolvedSubjectTmpl, "player-1"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+
+	player := Player{ID: "player-1", State: PlayerMatched}
+	match := Match{
+		MatchId: "match-1",
+		Parties: [][]Player{{player}},
+	}
+	require.NoError(t, bus.PublishMatchDissolved(ctx, match))
+
+	msg, err := sub.NextMsg(5 * time.Second)
+	require.NoError(t, err)
+
+	var got Match
+	require.NoError(t, json.Unmarshal(msg.Data, &got))
+	assert.Equal(t, "match-1", got.MatchId)
+}
+
 // TestValkeyBus_StubSatisfiesInterface exercises the Valkey bus placeholder to
 // confirm it compiles and behaves as a no-op stub.
 func TestValkeyBus_StubSatisfiesInterface(t *testing.T) {
@@ -185,6 +267,8 @@ func TestValkeyBus_StubSatisfiesInterface(t *testing.T) {
 
 	require.NoError(t, bus.EnqueuePlayer(ctx, Player{ID: "player-1"}))
 	require.NoError(t, bus.PublishMatch(ctx, Match{MatchId: "match-1"}))
+	require.NoError(t, bus.PublishMatchDissolved(ctx, Match{MatchId: "match-1"}))
+	require.NoError(t, bus.EnqueueMatchAwaitingAllocation(ctx, Match{MatchId: "match-1"}))
 	require.NoError(t, bus.RemovePlayer(ctx, "player-1"))
 
 	players, err := bus.ListQueuedPlayers(ctx)
@@ -197,4 +281,7 @@ func TestValkeyBus_StubSatisfiesInterface(t *testing.T) {
 
 	_, err = bus.DequeuePlayer(ctx)
 	assert.Error(t, err, "ValkeyBus dequeue is a stub and must report not-implemented")
+
+	_, err = bus.DequeueMatchAwaitingAllocation(ctx)
+	assert.Error(t, err, "ValkeyBus allocation dequeue is a stub and must report not-implemented")
 }

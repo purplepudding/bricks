@@ -39,6 +39,13 @@ type WorkerConfig struct {
 	// MaxRetries caps how often a player may be re-enqueued after its
 	// proposed match update is rejected; zero selects defaultMaxRetries.
 	MaxRetries int32
+	// AllocatorAddr is the address of the external server allocation
+	// service. Non-empty enables allocation: a completed tracked match is
+	// enqueued onto the allocation queue instead of published, and the
+	// allocator worker publishes the result once a server is allocated.
+	// Empty disables allocation (design D6): completed matches publish
+	// directly, without a server, exactly as before.
+	AllocatorAddr string
 }
 
 // Worker implements the matchmaking worker loop: dequeue → decide →
@@ -144,6 +151,12 @@ func (w *Worker) Run(ctx context.Context) error {
 				continue
 			}
 		}
+
+		// A seated player reappearing in the players queue was re-enqueued by
+		// dissolution — the only path that re-enqueues seated players (design
+		// D7). Its seated record is stale; clear it so the membership
+		// guardrail sees the player as waiting again and it can be re-matched.
+		w.clearStaleSeated(player.ID)
 
 		// Track the player as in-flight and snapshot the pool for the decision.
 		w.markInFlight(player)
@@ -301,21 +314,38 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 	finish("accepted", nil)
 
 	if publish {
-		// Players in the match receive the result.
-		if err := w.bus.PublishMatch(ctx, match); err != nil {
-			slog.Error("failed to publish match", "match", match.MatchId, "err", err)
-		}
-		// The match is published: every seated player is matched, counted
-		// individually, and their enqueue-to-publish wait ends. Wait time is
-		// preserved across re-enqueues, so CreatedAt is the original enqueue.
-		matched := 0
-		for _, party := range match.Parties {
-			matched += len(party)
-			for _, p := range party {
-				w.metrics.timeToMatch.Record(ctx, float64(time.Since(p.CreatedAt).Microseconds())/1000)
+		if w.cfg.AllocatorAddr != "" && match.MatchId != "" {
+			// Allocation is enabled and the match is a tracked match that
+			// just reached the configured size: enqueue it for server
+			// allocation instead of publishing it (design D5). The match
+			// was already evicted from the fillable pool by
+			// mergeAndSeatLocked, so the pool snapshot propagated to
+			// external services never offers it. The allocator worker
+			// publishes the result once a server is allocated — the
+			// players' wait for a published match ends there, not here,
+			// so the matched/time-to-match metrics are recorded on that
+			// publish path instead.
+			if err := w.bus.EnqueueMatchAwaitingAllocation(ctx, match); err != nil {
+				slog.Error("failed to enqueue match for allocation",
+					"match", match.MatchId, "err", err)
 			}
+		} else {
+			// Players in the match receive the result.
+			if err := w.bus.PublishMatch(ctx, match); err != nil {
+				slog.Error("failed to publish match", "match", match.MatchId, "err", err)
+			}
+			// The match is published: every seated player is matched, counted
+			// individually, and their enqueue-to-publish wait ends. Wait time is
+			// preserved across re-enqueues, so CreatedAt is the original enqueue.
+			matched := 0
+			for _, party := range match.Parties {
+				matched += len(party)
+				for _, p := range party {
+					w.metrics.timeToMatch.Record(ctx, float64(time.Since(p.CreatedAt).Microseconds())/1000)
+				}
+			}
+			w.metrics.matched.Add(ctx, int64(matched))
 		}
-		w.metrics.matched.Add(ctx, int64(matched))
 	}
 	// Propagate the updated pool immediately on acceptance (never a periodic
 	// sweep): refresh the waiting-player snapshot and advance the pool version.
@@ -592,6 +622,22 @@ func (w *Worker) refreshPool(ctx context.Context) {
 	w.poolVersion++
 	if err == nil {
 		w.queue = players
+	}
+}
+
+// clearStaleSeated drops the seated record of a player that reappeared in
+// the players queue. Seated players leave the queue by construction (they
+// are dequeued when seated), so a seated ID coming back means dissolution
+// re-enqueued it (design D7): the record is stale and must not make the
+// membership guardrail reject the player's next decision — dissolved players
+// return to matchmaking and are matched again automatically.
+func (w *Worker) clearStaleSeated(id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, ok := w.seated[id]; ok {
+		delete(w.seated, id)
+		slog.Info("dissolved player returned to matchmaking: stale seated record cleared",
+			"player", id)
 	}
 }
 

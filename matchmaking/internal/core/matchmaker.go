@@ -47,10 +47,11 @@ func (m *Matchmaker) RequestMatch(ctx context.Context, playerID string) (<-chan 
 }
 
 // Server identifies a game server a match is placed on. It is intentionally a
-// struct so additional fields (address, region, capacity, ...) can be added
-// later without breaking callers.
+// struct so additional fields (region, capacity, ...) can be added later
+// without breaking callers.
 type Server struct {
-	Name string
+	Name    string
+	Address string // Network address the match connects to, host:port; empty when unassigned
 }
 
 type Match struct {
