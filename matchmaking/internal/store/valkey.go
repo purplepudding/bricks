@@ -74,8 +74,8 @@ func (v *ValkeyStore) MatchWithParameters(ctx context.Context, player core.Playe
 	// TODO update players states here (they're now matched, which should also trigger subscriptions to give data back)
 
 	return core.Match{
-		Parties: [][]core.Player{players}, //TODO work out how we make multiple "parties" for this.
-		Server:  core.Server{Name: "todo"},
+		Teams:  []core.TeamSeats{{Players: players}}, //TODO work out how to key seats by team (multi-queue).
+		Server: core.Server{Name: "todo"},
 	}, nil
 }
 

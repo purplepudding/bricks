@@ -19,10 +19,12 @@ import (
 
 // Guardrail rejection reasons counted by the worker.
 const (
-	reasonMembership = "membership" // a referenced player is no longer waiting
-	reasonCapacity   = "capacity"   // the merged match would exceed match_size
-	reasonCollision  = "collision"  // a referenced player is claimed by another in-flight decision
-	reasonNotSeated  = "not_seated" // the proposal does not seat the player it was made for
+	reasonMembership   = "membership"    // a referenced player is no longer waiting
+	reasonCapacity     = "capacity"      // the merged match would exceed the match size
+	reasonTeamLabel    = "team_label"    // a placement names a team not configured for the queue
+	reasonTeamCapacity = "team_capacity" // a team would exceed its configured size
+	reasonCollision    = "collision"     // a referenced player is claimed by another in-flight decision
+	reasonNotSeated    = "not_seated"    // the proposal does not seat the player it was made for
 )
 
 // WorkerConfig holds the configuration for the matchmaking worker. The knobs
@@ -61,6 +63,14 @@ type WorkerConfig struct {
 	// Empty disables allocation (design D6): completed matches publish
 	// directly, without a server, exactly as before.
 	AllocatorAddr string
+	// Teams is the queue's team configuration (design D8): the guardrail
+	// validates every placement against it — a placement's team label must
+	// be one of the configured teams and no team may seat more players
+	// than its size — and the match size derives from the team composition
+	// (the sum of the team sizes). Every registry queue configures at
+	// least one team; a manually constructed config without teams runs the
+	// legacy match-size-only path.
+	Teams []registry.Team
 }
 
 // Worker implements the matchmaking worker loop: dequeue → decide →
@@ -86,13 +96,13 @@ type Worker struct {
 
 	// Guardrail and pool state; mu guards everything below.
 	mu          sync.Mutex
-	queue       []core.Player            // latest waiting-player snapshot (ListQueuedPlayers)
-	inFlight    map[string]core.Player   // dequeued players awaiting a decision
-	seated      map[string]struct{}      // players seated by accepted proposals (no longer waiting)
-	retries     map[string]int           // re-enqueue count per player
-	openMatches map[string][]core.Player // open-match registry: match id -> seated players
-	poolVersion uint64                   // monotonic pool version, advanced on every propagation
-	rejections  map[string]int64         // guardrail rejection counters by reason
+	queue       []core.Player               // latest waiting-player snapshot (ListQueuedPlayers)
+	inFlight    map[string]core.Player      // dequeued players awaiting a decision
+	seated      map[string]struct{}         // players seated by accepted proposals (no longer waiting)
+	retries     map[string]int              // re-enqueue count per player
+	openMatches map[string][]core.TeamSeats // open-match registry: match id -> team-keyed seats
+	poolVersion uint64                      // monotonic pool version, advanced on every propagation
+	rejections  map[string]int64            // guardrail rejection counters by reason
 }
 
 // WorkerOption customizes a Worker beyond its config.
@@ -121,7 +131,7 @@ func NewWorker(bus core.MatchmakingBus, decider MatchDecider, cfg WorkerConfig, 
 		inFlight:    make(map[string]core.Player),
 		seated:      make(map[string]struct{}),
 		retries:     make(map[string]int),
-		openMatches: make(map[string][]core.Player),
+		openMatches: make(map[string][]core.TeamSeats),
 		rejections:  make(map[string]int64),
 	}
 	for _, opt := range opts {
@@ -414,14 +424,11 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 			// The match is published: every seated player is matched, counted
 			// individually, and their enqueue-to-publish wait ends. Wait time is
 			// preserved across re-enqueues, so CreatedAt is the original enqueue.
-			matched := 0
-			for _, party := range match.Parties {
-				matched += len(party)
-				for _, p := range party {
-					w.metrics.timeToMatch.Record(ctx, float64(time.Since(p.CreatedAt).Microseconds())/1000)
-				}
+			seated := match.Players()
+			for _, p := range seated {
+				w.metrics.timeToMatch.Record(ctx, float64(time.Since(p.CreatedAt).Microseconds())/1000)
 			}
-			w.metrics.matched.Add(ctx, int64(matched))
+			w.metrics.matched.Add(ctx, int64(len(seated)))
 		}
 	}
 	// Propagate the updated pool immediately on acceptance (never a periodic
@@ -436,11 +443,23 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 //     would be lost: dequeued, never matched, never re-enqueued);
 //   - membership: every referenced player must still be waiting (not seated
 //     by an accepted proposal, not absent from the queue snapshot);
-//   - capacity: the resulting party count must not exceed match_size;
+//   - capacity: the resulting party count must not exceed the match size —
+//     the sum of the queue's team sizes when the queue configures teams,
+//     the configured match size otherwise;
+//   - team_label: with a team configuration, every placement's team label
+//     must be one of the queue's configured teams (an empty or unconfigured
+//     label is rejected);
+//   - team_capacity: no team may seat more players than its configured size
+//     (the merged open match's seats plus the delta placements);
 //   - collision: no referenced player (other than the player this decision
 //     is for) may be the subject of another in-flight decision — concurrent
 //     decisions both see a pool without each other's pending match, and this
 //     check prevents double-use.
+//
+// The checks run in the order the external contract documents them. With a
+// shared pool the per-team capacity check is skipped: the pool arbitrates
+// match-wide seat claims atomically, and per-team arbitration in the
+// fleet-shared pool is tracked as a separate follow-up (design Non-Goals).
 func (w *Worker) validateProposalLocked(player core.Player, proposal *externalv1.ProposedMatchUpdate) string {
 	if proposal == nil || !proposalSeatsPlayer(proposal, player.ID) {
 		return reasonNotSeated
@@ -453,21 +472,60 @@ func (w *Worker) validateProposalLocked(player core.Player, proposal *externalv1
 	}
 
 	// Capacity: with a shared pool, TryMerge arbitrates seat claims
-	// atomically and rejects a merged roster that exceeds match_size (another
-	// instance claimed the seat first), so the check is skipped here; without
-	// one, the local registry is checked. Placements are a delta merged into
-	// the open match; party_count counts seated players (each player is its
-	// own party until teams exist).
+	// atomically and rejects a merged roster that exceeds the match size
+	// (another instance claimed the seat first), so the check is skipped
+	// here; without one, the local registry is checked. The match size is
+	// the sum of the queue's team sizes when teams are configured, else the
+	// configured match size.
 	if w.pool == nil {
 		seen := make(map[string]struct{}, len(proposal.GetPlacements()))
-		for _, existing := range w.openMatches[proposal.GetMatchId()] {
-			seen[existing.ID] = struct{}{}
+		for _, seats := range w.openMatches[proposal.GetMatchId()] {
+			for _, player := range seats.Players {
+				seen[player.ID] = struct{}{}
+			}
 		}
 		for _, placement := range proposal.GetPlacements() {
 			seen[placement.GetPlayerId()] = struct{}{}
 		}
 		if len(seen) > w.maxMatchSize() {
 			return reasonCapacity
+		}
+	}
+
+	// Team validation: the queue's teams are the only teams a placement may
+	// name, and no team may exceed its size. A config without teams runs
+	// the legacy match-size-only path.
+	if len(w.cfg.Teams) > 0 {
+		for _, placement := range proposal.GetPlacements() {
+			if !w.teamConfiguredLocked(placement.GetTeamLabel()) {
+				return reasonTeamLabel
+			}
+		}
+		if w.pool == nil {
+			// Count the merged seats per team: the open match's current
+			// seats plus the delta placements (deduplicated by player id —
+			// a placement cannot re-reference an already-seated player, the
+			// membership check above rejects it, but the count is
+			// defensive). A team over its size means the proposal's view
+			// was stale: another claimant won the seat first.
+			counts := make(map[string]int, len(w.cfg.Teams))
+			for _, seats := range w.openMatches[proposal.GetMatchId()] {
+				counts[seats.Label] += len(seats.Players)
+			}
+			seen := make(map[string]struct{}, len(proposal.GetPlacements()))
+			for _, placement := range proposal.GetPlacements() {
+				id := placement.GetPlayerId()
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				counts[placement.GetTeamLabel()]++
+			}
+			for _, team := range w.cfg.Teams {
+				if counts[team.Label] > int(team.Size) {
+					return reasonTeamCapacity
+				}
+			}
 		}
 	}
 
@@ -478,6 +536,21 @@ func (w *Worker) validateProposalLocked(player core.Player, proposal *externalv1
 		}
 	}
 	return ""
+}
+
+// teamConfiguredLocked reports whether the queue configures the named team.
+// An empty label is never configured: a queue's teams are validated with
+// non-empty labels, so a placement without one names no team.
+func (w *Worker) teamConfiguredLocked(label string) bool {
+	if label == "" {
+		return false
+	}
+	for _, team := range w.cfg.Teams {
+		if team.Label == label {
+			return true
+		}
+	}
+	return false
 }
 
 // isWaitingLocked reports whether the referenced player is currently waiting:
@@ -503,27 +576,35 @@ func (w *Worker) isWaitingLocked(id string, subject string) bool {
 }
 
 // mergeAndSeatLocked merges the proposal's placements into the indicated open
-// match (creating it when unknown) and marks the seated players. It reports
-// whether the match should be published: an empty match id seats the
-// placements as a new untracked match — a complete decision, published
-// immediately, preserving the worker's original publish behavior for the
-// local stub strategy; a tracked match is published only when the merged
-// roster reaches the configured match size, so partial matches stay in the
-// open pool for the external service to fill and every player receives
-// exactly one match result.
+// match (creating it when unknown) and marks the seated players. Seated
+// players carry the team they were seated on — the placement's team label is
+// set on the player's record at seating (design D8) — and matches hold seats
+// keyed by team label. It reports whether the match should be published: an
+// empty match id seats the placements as a new untracked match — a complete
+// decision, published immediately, preserving the worker's original publish
+// behavior for the local stub strategy (a solo match on a multi-team queue is
+// not held open pending "all teams full"); a tracked match is published only
+// when every team is full, so partial matches stay in the open pool for the
+// external service to fill and every player receives exactly one match
+// result.
 //
 // With a shared pool, seat claims are arbitrated by the pool atomically:
 // TryMerge seats the merged roster when it fits and reports whether the match
 // just completed; when the roster does not fit (another instance claimed the
 // seat first) the rejection reason is returned instead and the caller returns
-// the player to the matchmaking queue. The third return value is the
-// rejection reason, "" when the merge was accepted.
+// the player to the matchmaking queue. Per-team seat arbitration in the
+// fleet-shared pool is tracked as a separate follow-up (design Non-Goals):
+// the pool arbitrates match-wide claims and pool-mode matches hold the flat
+// roster as a single seat group. The third return value is the rejection
+// reason, "" when the merge was accepted.
 func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.ProposedMatchUpdate) (core.Match, bool, string) {
 	matchID := proposal.GetMatchId()
 
 	// Resolve player objects: the subject from the decision, other referenced
 	// players from the queue snapshot (membership guarantees they are there).
-	merged := make([]core.Player, 0, len(w.openMatches[matchID])+len(proposal.GetPlacements()))
+	// Placed players carry the team they are seated on; existing seated
+	// players already carry the label set at their seating.
+	merged := make([]core.Player, 0, w.openSeatsLocked(matchID)+len(proposal.GetPlacements()))
 	index := make(map[string]int, cap(merged))
 	add := func(p core.Player) {
 		if _, dup := index[p.ID]; dup {
@@ -531,6 +612,12 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 		}
 		index[p.ID] = len(merged)
 		merged = append(merged, p)
+	}
+	// addOn seats the player on the named team: the record carries the team
+	// label, so the match's seats can be keyed by label.
+	addOn := func(p core.Player, label string) {
+		p.TeamLabel = label
+		add(p)
 	}
 
 	if w.pool != nil {
@@ -558,7 +645,7 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 		}
 		return core.Match{
 			MatchId: matchID,
-			Parties: [][]core.Player{roster},
+			Teams:   []core.TeamSeats{{Players: roster}},
 		}, publish, ""
 	}
 
@@ -567,11 +654,11 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 		// proposal is a complete decision, so it is published immediately.
 		for _, placement := range proposal.GetPlacements() {
 			if placement.GetPlayerId() == player.ID {
-				add(player)
+				addOn(player, placement.GetTeamLabel())
 				continue
 			}
 			if p, ok := w.findQueuedLocked(placement.GetPlayerId()); ok {
-				add(p)
+				addOn(p, placement.GetTeamLabel())
 			}
 		}
 		for _, p := range merged {
@@ -579,45 +666,104 @@ func (w *Worker) mergeAndSeatLocked(player core.Player, proposal *externalv1.Pro
 		}
 		return core.Match{
 			MatchId: matchID,
-			Parties: [][]core.Player{merged},
+			Teams:   w.seatsLocked(merged),
 		}, true, ""
 	}
 
 	// Merge into the open match: existing seated players first, then the
 	// delta placements. The match publishes only when this acceptance fills
-	// it to the configured match size (a full match can receive no further
-	// accepted placements — the capacity check rejects them).
-	before := len(w.openMatches[matchID])
-	for _, existing := range w.openMatches[matchID] {
-		add(existing)
+	// its last open seat — every team full, or the roster at the configured
+	// match size without a team configuration — so partial matches stay in
+	// the open pool for the external service to fill. A full match can
+	// receive no further accepted placements (the capacity and team-capacity
+	// checks reject them), and a merge that adds no seat never republishes a
+	// completed match.
+	before := w.openSeatsLocked(matchID)
+	for _, seats := range w.openMatches[matchID] {
+		for _, existing := range seats.Players {
+			add(existing)
+		}
 	}
 	for _, placement := range proposal.GetPlacements() {
 		if placement.GetPlayerId() == player.ID {
-			add(player)
+			addOn(player, placement.GetTeamLabel())
 			continue
 		}
 		if p, ok := w.findQueuedLocked(placement.GetPlayerId()); ok {
-			add(p)
+			addOn(p, placement.GetTeamLabel())
 		}
 	}
-	w.openMatches[matchID] = merged
-
+	seats := w.seatsLocked(merged)
 	for _, p := range merged {
 		w.seated[p.ID] = struct{}{}
 	}
 
-	publish := before < w.maxMatchSize() && len(merged) >= w.maxMatchSize()
+	publish := len(merged) > before && w.matchCompleteLocked(merged)
 	if publish {
 		// Evict the completed match: the pool only carries matches that can
 		// still be filled, so the snapshot propagated to external services
 		// stays bounded by in-flight and partial matches instead of growing
 		// with every decision ever applied.
 		delete(w.openMatches, matchID)
+	} else {
+		w.openMatches[matchID] = seats
 	}
 	return core.Match{
 		MatchId: matchID,
-		Parties: [][]core.Player{merged},
+		Teams:   seats,
 	}, publish, ""
+}
+
+// openSeatsLocked returns the number of players seated in the open match.
+func (w *Worker) openSeatsLocked(matchID string) int {
+	var total int
+	for _, seats := range w.openMatches[matchID] {
+		total += len(seats.Players)
+	}
+	return total
+}
+
+// seatsLocked groups seated players into team-keyed seats (design D8). With
+// a team configuration, seats are keyed by the team label each player was
+// seated on, in the queue's team order; without one, the match holds a
+// single unlabelled seat group — the legacy shape.
+func (w *Worker) seatsLocked(players []core.Player) []core.TeamSeats {
+	if len(w.cfg.Teams) == 0 {
+		return []core.TeamSeats{{Players: players}}
+	}
+	seats := make([]core.TeamSeats, 0, len(w.cfg.Teams))
+	for _, team := range w.cfg.Teams {
+		var seated []core.Player
+		for _, p := range players {
+			if p.TeamLabel == team.Label {
+				seated = append(seated, p)
+			}
+		}
+		if len(seated) > 0 {
+			seats = append(seats, core.TeamSeats{Label: team.Label, Players: seated})
+		}
+	}
+	return seats
+}
+
+// matchCompleteLocked reports whether the merged roster completes the match:
+// with a team configuration, every configured team is seated exactly to its
+// size (a match is complete when every team is full, design D8); without one,
+// the roster reaches the configured match size.
+func (w *Worker) matchCompleteLocked(merged []core.Player) bool {
+	if len(w.cfg.Teams) > 0 {
+		counts := make(map[string]int, len(w.cfg.Teams))
+		for _, p := range merged {
+			counts[p.TeamLabel]++
+		}
+		for _, team := range w.cfg.Teams {
+			if counts[team.Label] != int(team.Size) {
+				return false
+			}
+		}
+		return true
+	}
+	return len(merged) >= w.maxMatchSize()
 }
 
 // prepareRejectionLocked counts the rejection and decides the player's fate:
@@ -662,14 +808,18 @@ func (w *Worker) poolSnapshot() *externalv1.MatchPool {
 	}
 	sort.Strings(ids) // deterministic pool ordering
 	for _, id := range ids {
-		players := w.openMatches[id]
+		seats := w.openMatches[id]
 		info := &externalv1.MatchInfo{
-			MatchId:    id,
-			PartyCount: int32(len(players)),
+			MatchId: id,
 		}
-		for _, p := range players {
-			info.Players = append(info.Players, playerInfo(p))
+		var total int32
+		for _, seat := range seats {
+			total += int32(len(seat.Players))
+			info.Players = append(info.Players, playerInfoList(seat.Players)...)
 		}
+		// party_count is the match-wide figure; per-team occupancy lands
+		// with the decider extension (task 6.3).
+		info.PartyCount = total
 		pool.Matches = append(pool.Matches, info)
 	}
 	return pool
@@ -748,7 +898,17 @@ func (w *Worker) findQueuedLocked(id string) (core.Player, bool) {
 	return core.Player{}, false
 }
 
+// maxMatchSize is the match-wide capacity ceiling: the sum of the queue's
+// team sizes when the queue configures teams (design D8), the configured
+// match size otherwise.
 func (w *Worker) maxMatchSize() int {
+	if len(w.cfg.Teams) > 0 {
+		var total int
+		for _, team := range w.cfg.Teams {
+			total += int(team.Size)
+		}
+		return total
+	}
 	return max(int(w.cfg.MatchSize), 1)
 }
 

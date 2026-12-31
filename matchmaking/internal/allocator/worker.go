@@ -195,22 +195,20 @@ func (w *AllocatorWorker) dissolve(ctx context.Context, match core.Match) {
 	defer span.End()
 
 	requeuedAt := time.Now()
-	for _, party := range match.Parties {
-		for _, p := range party {
-			// The record is preserved as-is except the wait budget: only
-			// CreatedAt and State are refreshed. QueueID and ExternalData
-			// ride back to the queue with the player untouched (design D9),
-			// so the player re-enters matchmaking carrying its queue and
-			// blob.
-			player := p
-			player.CreatedAt = requeuedAt
-			player.State = core.PlayerWaiting
-			// Dissolution re-enqueues onto this worker's queue: the match was
-			// allocated (or not) for this queue, so its players return to it.
-			if err := w.bus.EnqueuePlayer(ctx, w.cfg.QueueID, player); err != nil {
-				slog.Error("failed to re-enqueue player after dissolution",
-					"player", p.ID, "err", err)
-			}
+	for _, p := range match.Players() {
+		// The record is preserved as-is except the wait budget: only
+		// CreatedAt and State are refreshed. QueueID and ExternalData
+		// ride back to the queue with the player untouched (design D9),
+		// so the player re-enters matchmaking carrying its queue and
+		// blob.
+		player := p
+		player.CreatedAt = requeuedAt
+		player.State = core.PlayerWaiting
+		// Dissolution re-enqueues onto this worker's queue: the match was
+		// allocated (or not) for this queue, so its players return to it.
+		if err := w.bus.EnqueuePlayer(ctx, w.cfg.QueueID, player); err != nil {
+			slog.Error("failed to re-enqueue player after dissolution",
+				"player", p.ID, "err", err)
 		}
 	}
 

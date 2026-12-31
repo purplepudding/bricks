@@ -2,12 +2,14 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -163,9 +165,8 @@ func TestWorker_ConsumeFindPlacePublish(t *testing.T) {
 
 	select {
 	case match := <-bus.published:
-		require.Len(t, match.Parties, 1)
-		require.Len(t, match.Parties[0], 1)
-		assert.Equal(t, "player-1", match.Parties[0][0].ID)
+		require.Len(t, match.Players(), 1)
+		assert.Equal(t, "player-1", match.Players()[0].ID)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for worker to publish a match")
 	}
@@ -232,20 +233,48 @@ func TestWorker_FindMatchErrorIsSkipped(t *testing.T) {
 // (empty match id) with a placement of its own.
 func TestLocalStubDeciderSeatsPlayer(t *testing.T) {
 	player := core.Player{ID: "p1", Address: "addr", Latency: 42, Region: "eu", CreatedAt: time.Now()}
-	update, err := (LocalStubDecider{}).Decide(context.Background(), player, &externalv1.MatchPool{})
+	update, err := NewLocalStubDecider(nil).Decide(context.Background(), player, &externalv1.MatchPool{})
 	require.NoError(t, err)
 	require.Len(t, update.GetPlacements(), 1)
 	assert.Equal(t, "p1", update.GetPlacements()[0].GetPlayerId())
+	assert.Equal(t, "", update.GetPlacements()[0].GetTeamLabel(), "a queue without teams seats players unlabelled")
 	assert.Equal(t, "", update.GetMatchId(), "empty match id asks the worker to create a new match")
+}
+
+// TestLocalStubDeciderTeamAssignment verifies the local strategy on a queue
+// that configures teams: every player is seated into a new match
+// immediately (the stub's documented contract), and each solo match carries
+// a team label — players are seated round-robin across the queue's teams in
+// configured order, so the proposal satisfies the worker's team guardrail.
+func TestLocalStubDeciderTeamAssignment(t *testing.T) {
+	teams := []registry.Team{{Label: "red", Size: 2}, {Label: "blue", Size: 2}}
+	stub := NewLocalStubDecider(teams)
+
+	// The first three players seat red, blue, red — round-robin in
+	// configured order.
+	for i, want := range []string{"red", "blue", "red"} {
+		player := core.Player{ID: fmt.Sprintf("p%d", i+1)}
+		update, err := stub.Decide(context.Background(), player, &externalv1.MatchPool{})
+		require.NoError(t, err)
+		require.Len(t, update.GetPlacements(), 1)
+		assert.Equal(t, want, update.GetPlacements()[0].GetTeamLabel())
+	}
+
+	// Every seat is still immediate: the empty match id asks the worker to
+	// create a new match, so solo matches publish without waiting for the
+	// other teams to fill.
+	update, err := stub.Decide(context.Background(), core.Player{ID: "p4"}, &externalv1.MatchPool{})
+	require.NoError(t, err)
+	assert.Equal(t, "", update.GetMatchId())
 }
 
 // TestNewDeciderEmptyAddressUsesLocalStrategy verifies an empty external
 // address disables the seam: the local strategy is used and no external
 // service is dialed.
 func TestNewDeciderEmptyAddressUsesLocalStrategy(t *testing.T) {
-	decider, err := NewDecider("")
+	decider, err := NewDecider("", nil)
 	require.NoError(t, err)
-	_, ok := decider.(LocalStubDecider)
+	_, ok := decider.(*LocalStubDecider)
 	require.True(t, ok, "empty external address must select the local strategy")
 }
 
@@ -364,8 +393,7 @@ func TestWorker_SharedPoolSeatRaceRequeuesLoser(t *testing.T) {
 	// winner — the loser is not seated.
 	select {
 	case match := <-bus.published:
-		require.Len(t, match.Parties, 1)
-		require.Len(t, match.Parties[0], 2)
+		require.Len(t, match.Players(), 2)
 		assert.Equal(t, "m1", match.MatchId)
 	case <-time.After(2 * time.Second):
 		t.Fatal("the winning claim was not published")
@@ -433,9 +461,8 @@ func TestWorker_AllocationEnabledEnqueuesCompletedMatch(t *testing.T) {
 	select {
 	case match := <-bus.allocations:
 		assert.Equal(t, "m1", match.MatchId)
-		require.Len(t, match.Parties, 1)
-		require.Len(t, match.Parties[0], 2)
-		assert.ElementsMatch(t, []string{"p1", "p2"}, []string{match.Parties[0][0].ID, match.Parties[0][1].ID})
+		require.Len(t, match.Players(), 2)
+		assert.ElementsMatch(t, []string{"p1", "p2"}, []string{match.Players()[0].ID, match.Players()[1].ID})
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the completed match to be enqueued")
 	}
@@ -509,8 +536,7 @@ func TestWorker_DissolvedPlayerReEnqueuedIsRematched(t *testing.T) {
 	select {
 	case match := <-bus.allocations:
 		assert.Equal(t, "m1", match.MatchId)
-		require.Len(t, match.Parties, 1)
-		require.Len(t, match.Parties[0], 2)
+		require.Len(t, match.Players(), 2)
 	case <-time.After(2 * time.Second):
 		t.Fatal("dissolved players were not re-matched after re-enqueue")
 	}
@@ -558,8 +584,7 @@ func TestWorker_AllocationDisabledPublishesCompletedMatch(t *testing.T) {
 	select {
 	case match := <-bus.published:
 		assert.Equal(t, "m1", match.MatchId)
-		require.Len(t, match.Parties, 1)
-		require.Len(t, match.Parties[0], 2)
+		require.Len(t, match.Players(), 2)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the completed match to publish")
 	}

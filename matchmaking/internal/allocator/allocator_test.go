@@ -68,12 +68,10 @@ func TestExternalAllocator_AllocateServerOverBufconn(t *testing.T) {
 
 	match := core.Match{
 		MatchId: "match-1",
-		Parties: [][]core.Player{
-			{
-				{ID: "p1", Address: "10.1.1.1:0", Latency: 12, Region: "eu", CreatedAt: time.Now()},
-				{ID: "p2", Region: "eu", CreatedAt: time.Now()},
-			},
-		},
+		Teams: []core.TeamSeats{{Players: []core.Player{
+			{ID: "p1", Address: "10.1.1.1:0", Latency: 12, Region: "eu", CreatedAt: time.Now()},
+			{ID: "p2", Region: "eu", CreatedAt: time.Now()},
+		}}},
 	}
 
 	server, err := allocator.AllocateServer(ctx, match)

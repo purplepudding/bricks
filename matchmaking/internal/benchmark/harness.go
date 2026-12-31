@@ -103,11 +103,9 @@ func (t *latencyTracker) record(match core.Match) {
 	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, party := range match.Parties {
-		for _, p := range party {
-			t.latencies = append(t.latencies, now.Sub(p.CreatedAt))
-			t.matched++
-		}
+	for _, p := range match.Players() {
+		t.latencies = append(t.latencies, now.Sub(p.CreatedAt))
+		t.matched++
 	}
 }
 

@@ -75,7 +75,11 @@ func main() {
 	// Wire the match decider seam. An empty external address disables the
 	// seam: the worker runs the local match-resolution strategy and never
 	// calls an external service.
-	decider, err := worker.NewDecider(cfg.ExternalAddr)
+	// TODO(multi-queue): the supervisor constructs one worker per registry
+	// queue and builds the decider on the queue's team configuration; until
+	// it lands, this binary serves the default queue without teams — solo
+	// matches publish unlabelled, exactly as before (design D10).
+	decider, err := worker.NewDecider(cfg.ExternalAddr, nil)
 	if err != nil {
 		slog.Error("failed to create match decider", "err", err)
 		return

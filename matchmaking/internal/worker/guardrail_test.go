@@ -8,21 +8,41 @@ import (
 
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // newGuardrailWorker builds a worker wired for direct guardrail validation
-// tests; guardrail state is set up by the caller.
+// tests; guardrail state is set up by the caller. The queue runs without a
+// team configuration — the legacy match-size-only path.
 func newGuardrailWorker(matchSize int32) *Worker {
 	return NewWorker(&fakeBus{players: make(chan core.Player), published: make(chan core.Match)},
-		LocalStubDecider{}, WorkerConfig{MatchSize: matchSize, Concurrency: 1})
+		NewLocalStubDecider(nil), WorkerConfig{MatchSize: matchSize, Concurrency: 1})
+}
+
+// newTeamGuardrailWorker builds a worker configured with the queue's teams
+// for the team-guardrail tests (design D8): the guardrail validates every
+// placement against them and the match size derives from the team
+// composition.
+func newTeamGuardrailWorker(teams []registry.Team) *Worker {
+	return NewWorker(&fakeBus{players: make(chan core.Player), published: make(chan core.Match)},
+		NewLocalStubDecider(teams), WorkerConfig{Teams: teams, Concurrency: 1})
 }
 
 func placements(ids ...string) []*externalv1.PlayerPlacement {
 	out := make([]*externalv1.PlayerPlacement, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, &externalv1.PlayerPlacement{PlayerId: id})
+	}
+	return out
+}
+
+// placementsOn builds placements for ids, all seated on the named team.
+func placementsOn(label string, ids ...string) []*externalv1.PlayerPlacement {
+	out := make([]*externalv1.PlayerPlacement, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, &externalv1.PlayerPlacement{PlayerId: id, TeamLabel: label})
 	}
 	return out
 }
@@ -38,7 +58,7 @@ func TestValidateProposal_Accept(t *testing.T) {
 
 	w.inFlight[subject.ID] = subject
 	w.queue = []core.Player{{ID: "p2"}}
-	w.openMatches["m1"] = []core.Player{{ID: "p0"}}
+	w.openMatches["m1"] = []core.TeamSeats{{Players: []core.Player{{ID: "p0"}}}}
 
 	update := &externalv1.ProposedMatchUpdate{
 		MatchId:    "m1",
@@ -51,9 +71,9 @@ func TestValidateProposal_Accept(t *testing.T) {
 	assert.Empty(t, mergeReason, "the shared-pool-less merge must be accepted")
 	assert.True(t, publish, "the acceptance fills the match to match_size, so it publishes")
 	assert.Equal(t, "m1", match.MatchId)
-	require.Len(t, match.Parties[0], 3, "merge keeps existing seated players plus the delta")
-	ids := make([]string, 0, len(match.Parties[0]))
-	for _, p := range match.Parties[0] {
+	require.Len(t, match.Players(), 3, "merge keeps existing seated players plus the delta")
+	ids := make([]string, 0, len(match.Players()))
+	for _, p := range match.Players() {
 		ids = append(ids, p.ID)
 	}
 	assert.ElementsMatch(t, []string{"p0", "p1", "p2"}, ids)
@@ -167,6 +187,137 @@ func TestValidateProposal_Collision(t *testing.T) {
 	assert.Equal(t, reasonCollision, w.validateProposalLocked(subject, update))
 }
 
+// TestValidateProposal_TeamLabelUnconfigured verifies a placement naming a
+// team the queue does not configure is rejected: the queue's teams are the
+// only teams a placement may name (design D8).
+func TestValidateProposal_TeamLabelUnconfigured(t *testing.T) {
+	w := newTeamGuardrailWorker([]registry.Team{{Label: "red", Size: 2}, {Label: "blue", Size: 2}})
+	subject := core.Player{ID: "p1"}
+	w.inFlight[subject.ID] = subject
+	w.queue = []core.Player{{ID: "p2"}}
+
+	update := &externalv1.ProposedMatchUpdate{
+		MatchId:    "m1",
+		Placements: append(placements("p1"), &externalv1.PlayerPlacement{PlayerId: "p2", TeamLabel: "green"}),
+	}
+
+	assert.Equal(t, reasonTeamLabel, w.validateProposalLocked(subject, update))
+}
+
+// TestValidateProposal_TeamLabelEmpty verifies an empty team label is
+// rejected on a team queue: a queue's teams are validated with non-empty
+// labels, so a placement without one names no team (the strict reading of
+// the external contract — no auto-assign).
+func TestValidateProposal_TeamLabelEmpty(t *testing.T) {
+	w := newTeamGuardrailWorker([]registry.Team{{Label: "red", Size: 2}})
+	subject := core.Player{ID: "p1"}
+	w.inFlight[subject.ID] = subject
+	w.queue = []core.Player{{ID: "p2"}}
+
+	update := &externalv1.ProposedMatchUpdate{
+		MatchId:    "m1",
+		Placements: placements("p1", "p2"), // no labels: unconfigured
+	}
+
+	assert.Equal(t, reasonTeamLabel, w.validateProposalLocked(subject, update))
+}
+
+// TestValidateProposal_TeamCapacity verifies a proposal seating a team beyond
+// its configured size is rejected, even while the match-wide roster stays
+// within the match size: the merged open match's seats plus the delta
+// placements must not exceed any team's size.
+func TestValidateProposal_TeamCapacity(t *testing.T) {
+	w := newTeamGuardrailWorker([]registry.Team{{Label: "red", Size: 2}, {Label: "blue", Size: 2}})
+	subject := core.Player{ID: "p3"}
+	w.inFlight[subject.ID] = subject
+	w.queue = []core.Player{{ID: "p4"}}
+	// The open match already holds two players on red: the match-wide
+	// capacity (4) is not exceeded, but red is full.
+	w.openMatches["m1"] = []core.TeamSeats{
+		{Label: "red", Players: []core.Player{{ID: "p1"}, {ID: "p2"}}},
+	}
+
+	update := &externalv1.ProposedMatchUpdate{
+		MatchId:    "m1",
+		Placements: append(placementsOn("blue", "p3"), &externalv1.PlayerPlacement{PlayerId: "p4", TeamLabel: "red"}),
+	}
+
+	assert.Equal(t, reasonTeamCapacity, w.validateProposalLocked(subject, update))
+}
+
+// TestValidateProposal_CapacityWithTeams verifies the match-wide capacity
+// check uses the sum of the queue's team sizes: a proposal seating more
+// players than the teams can hold is rejected as capacity.
+func TestValidateProposal_CapacityWithTeams(t *testing.T) {
+	w := newTeamGuardrailWorker([]registry.Team{{Label: "red", Size: 2}})
+	subject := core.Player{ID: "p1"}
+	w.inFlight[subject.ID] = subject
+	w.queue = []core.Player{{ID: "p2"}, {ID: "p3"}}
+
+	update := &externalv1.ProposedMatchUpdate{
+		MatchId:    "m1",
+		Placements: placementsOn("red", "p1", "p2", "p3"),
+	}
+
+	assert.Equal(t, reasonCapacity, w.validateProposalLocked(subject, update))
+}
+
+// TestMerge_AllTeamsFullPublishes verifies the publish semantics for team
+// queues: a tracked match publishes only when every configured team is full,
+// so partial matches stay in the open pool for the external service to fill,
+// and the acceptance that fills the last team publishes the full roster —
+// every player receives exactly one match result.
+func TestMerge_AllTeamsFullPublishes(t *testing.T) {
+	w := newTeamGuardrailWorker([]registry.Team{{Label: "red", Size: 2}, {Label: "blue", Size: 1}})
+
+	// p1 seats on red: red half-full, blue empty — the match stays open.
+	p1 := core.Player{ID: "p1"}
+	w.inFlight[p1.ID] = p1
+	w.queue = []core.Player{{ID: "p2"}, {ID: "p3"}}
+	match, publish, mergeReason := w.mergeAndSeatLocked(p1, &externalv1.ProposedMatchUpdate{
+		MatchId:    "m1",
+		Placements: placementsOn("red", "p1"),
+	})
+	assert.Empty(t, mergeReason)
+	assert.False(t, publish, "red is half-full and blue empty: the match stays open")
+	require.Len(t, match.Teams, 1)
+	assert.Equal(t, "red", match.Teams[0].Label)
+	require.Len(t, match.Teams[0].Players, 1)
+	assert.Equal(t, "red", match.Teams[0].Players[0].TeamLabel, "the seated player carries its team")
+	assert.Contains(t, w.openMatches, "m1", "the open match stays in the pool for filling")
+
+	// p2 fills red: blue is still empty — the match stays open.
+	p2 := w.queue[0]
+	w.inFlight[p2.ID] = p2
+	match2, publish2, mergeReason2 := w.mergeAndSeatLocked(p2, &externalv1.ProposedMatchUpdate{
+		MatchId:    "m1",
+		Placements: placementsOn("red", "p2"),
+	})
+	assert.Empty(t, mergeReason2)
+	assert.False(t, publish2, "red full but blue empty: the match stays open")
+	require.Len(t, match2.Teams, 1)
+	assert.Len(t, match2.Teams[0].Players, 2)
+
+	// p3 fills blue: every team is full — this acceptance publishes.
+	p3 := w.queue[1]
+	w.inFlight[p3.ID] = p3
+	match3, publish3, mergeReason3 := w.mergeAndSeatLocked(p3, &externalv1.ProposedMatchUpdate{
+		MatchId:    "m1",
+		Placements: placementsOn("blue", "p3"),
+	})
+	assert.Empty(t, mergeReason3)
+	assert.True(t, publish3, "filling the last team publishes the match")
+	require.Len(t, match3.Teams, 2)
+	assert.Equal(t, "red", match3.Teams[0].Label)
+	assert.Equal(t, "blue", match3.Teams[1].Label)
+	assert.Len(t, match3.Teams[0].Players, 2)
+	assert.Len(t, match3.Teams[1].Players, 1)
+	assert.NotContains(t, w.openMatches, "m1", "the completed match is evicted from the pool")
+	assert.Contains(t, w.seated, "p1")
+	assert.Contains(t, w.seated, "p2")
+	assert.Contains(t, w.seated, "p3")
+}
+
 // TestMerge_PartialFillStaysOpen verifies the publish semantics for tracked
 // matches: a match that has not reached match_size stays in the open pool
 // (not published), and the acceptance that fills it publishes the full
@@ -181,7 +332,7 @@ func TestMerge_PartialFillStaysOpen(t *testing.T) {
 	match, publish, mergeReason := w.mergeAndSeatLocked(subject, update)
 	assert.Empty(t, mergeReason)
 	assert.False(t, publish, "a half-filled match stays in the open pool")
-	assert.Len(t, match.Parties[0], 1)
+	assert.Len(t, match.Players(), 1)
 	assert.Contains(t, w.openMatches, "m1", "the open match stays in the pool for filling")
 
 	// The next player fills the match: this acceptance publishes it.
@@ -191,7 +342,7 @@ func TestMerge_PartialFillStaysOpen(t *testing.T) {
 	match2, publish2, mergeReason2 := w.mergeAndSeatLocked(p2, update2)
 	assert.Empty(t, mergeReason2)
 	assert.True(t, publish2, "filling the match publishes it")
-	require.Len(t, match2.Parties[0], 2)
+	require.Len(t, match2.Players(), 2)
 }
 
 // TestWorker_RejectionReenqueuesPreservingWaitTime verifies a rejected
@@ -235,8 +386,8 @@ func TestWorker_RejectionReenqueuesPreservingWaitTime(t *testing.T) {
 	// First proposal is rejected (player re-enqueued); the second is accepted.
 	select {
 	case match := <-bus.published:
-		require.Len(t, match.Parties, 1)
-		assert.Equal(t, "p1", match.Parties[0][0].ID)
+		assert.Len(t, match.Players(), 1)
+		assert.Equal(t, "p1", match.Players()[0].ID)
 	case <-time.After(2 * time.Second):
 		t.Fatal("worker did not publish after re-enqueue")
 	}

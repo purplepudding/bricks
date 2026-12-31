@@ -160,7 +160,7 @@ func TestNATSBus_PublishMatchDeliversToPlayerSubject(t *testing.T) {
 	player := Player{ID: "player-1", State: PlayerMatched}
 	match := Match{
 		MatchId: "match-1",
-		Parties: [][]Player{{player}},
+		Teams:   []TeamSeats{{Players: []Player{player}}},
 		Server:  Server{Name: "server-a", Address: "10.0.0.1:7777"},
 	}
 	require.NoError(t, bus.PublishMatch(ctx, match))
@@ -173,8 +173,8 @@ func TestNATSBus_PublishMatchDeliversToPlayerSubject(t *testing.T) {
 	assert.Equal(t, "match-1", got.MatchId)
 	assert.Equal(t, "server-a", got.Server.Name)
 	assert.Equal(t, "10.0.0.1:7777", got.Server.Address)
-	require.Len(t, got.Parties, 1)
-	assert.Equal(t, "player-1", got.Parties[0][0].ID)
+	require.Len(t, got.Teams, 1)
+	assert.Equal(t, "player-1", got.Teams[0].Players[0].ID)
 }
 
 // TestNATSBus_SubscribeMatchReturnsChannel verifies the per-player subscription
@@ -265,7 +265,7 @@ func TestNATSBus_EnqueueDequeueMatchAwaitingAllocation(t *testing.T) {
 	player := Player{ID: "player-1", State: PlayerMatched}
 	match := Match{
 		MatchId: "match-1",
-		Parties: [][]Player{{player}},
+		Teams:   []TeamSeats{{Players: []Player{player}}},
 		Server:  Server{Name: "server-a", Address: "10.0.0.1:7777"},
 	}
 	require.NoError(t, bus.EnqueueMatchAwaitingAllocation(ctx, "queue-a", match))
@@ -275,8 +275,8 @@ func TestNATSBus_EnqueueDequeueMatchAwaitingAllocation(t *testing.T) {
 	assert.Equal(t, match.MatchId, got.MatchId)
 	assert.Equal(t, match.Server.Name, got.Server.Name)
 	assert.Equal(t, match.Server.Address, got.Server.Address)
-	require.Len(t, got.Parties, 1)
-	assert.Equal(t, "player-1", got.Parties[0][0].ID)
+	require.Len(t, got.Teams, 1)
+	assert.Equal(t, "player-1", got.Teams[0].Players[0].ID)
 
 	// The queue is drained: the next dequeue waits out its long-poll window
 	// and reports the queue empty. A short window keeps the test fast.
@@ -297,8 +297,8 @@ func TestNATSBus_AllocationQueueIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	mA := Match{MatchId: "match-a", Parties: [][]Player{{Player{ID: "player-a", State: PlayerMatched}}}}
-	mB := Match{MatchId: "match-b", Parties: [][]Player{{Player{ID: "player-b", State: PlayerMatched}}}}
+	mA := Match{MatchId: "match-a", Teams: []TeamSeats{{Players: []Player{{ID: "player-a", State: PlayerMatched}}}}}
+	mB := Match{MatchId: "match-b", Teams: []TeamSeats{{Players: []Player{{ID: "player-b", State: PlayerMatched}}}}}
 	require.NoError(t, bus.EnqueueMatchAwaitingAllocation(ctx, "queue-a", mA))
 	require.NoError(t, bus.EnqueueMatchAwaitingAllocation(ctx, "queue-b", mB))
 
@@ -375,7 +375,7 @@ func TestNATSBus_PublishMatchDissolvedDeliversToPlayerSubject(t *testing.T) {
 	player := Player{ID: "player-1", State: PlayerMatched}
 	match := Match{
 		MatchId: "match-1",
-		Parties: [][]Player{{player}},
+		Teams:   []TeamSeats{{Players: []Player{player}}},
 	}
 	require.NoError(t, bus.PublishMatchDissolved(ctx, match))
 

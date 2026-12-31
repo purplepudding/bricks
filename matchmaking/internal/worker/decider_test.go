@@ -290,7 +290,7 @@ resumption:
 // reports it (the worker fails loudly at startup rather than silently
 // degrading).
 func TestNewDecider_FailsLoudlyWhenStreamCannotOpen(t *testing.T) {
-	_, err := NewDecider("127.0.0.1:1")
+	_, err := NewDecider("127.0.0.1:1", nil)
 	require.Error(t, err)
 	assert.Equal(t, codes.Unavailable, status.Code(err),
 		"an unreachable external service must surface as unavailable")

@@ -325,9 +325,9 @@ func TestAllocator_CallSpanAndMetrics(t *testing.T) {
 
 	match := core.Match{
 		MatchId: "m1",
-		Parties: [][]core.Player{
-			{{ID: "p1"}, {ID: "p2"}},
-		},
+		Teams: []core.TeamSeats{{Players: []core.Player{
+			{ID: "p1"}, {ID: "p2"},
+		}}},
 	}
 	server, err := allocator.AllocateServer(testContext(t), match)
 	require.NoError(t, err)
@@ -361,7 +361,7 @@ func TestAllocator_CallFailureTracedAndCounted(t *testing.T) {
 	allocatorv1.RegisterServerAllocatorServiceServer(srv, stub)
 
 	allocator := NewAllocatorFromConn(newBufconnConn(t, srv))
-	match := core.Match{MatchId: "m1", Parties: [][]core.Player{{{ID: "p1"}}}}
+	match := core.Match{MatchId: "m1", Teams: []core.TeamSeats{{Players: []core.Player{{ID: "p1"}}}}}
 
 	_, err := allocator.AllocateServer(testContext(t), match)
 	require.Error(t, err)
@@ -464,7 +464,7 @@ func TestAllocatorCallTraceContextPropagation(t *testing.T) {
 	// OTel tracing interceptor injects W3C trace context on every RPC.
 	allocator := NewAllocatorFromConn(newBufconnConn(t, srv))
 
-	match := core.Match{MatchId: "m1", Parties: [][]core.Player{{{ID: "p1"}}}}
+	match := core.Match{MatchId: "m1", Teams: []core.TeamSeats{{Players: []core.Player{{ID: "p1"}}}}}
 	_, err := allocator.AllocateServer(testContext(t), match)
 	require.NoError(t, err)
 

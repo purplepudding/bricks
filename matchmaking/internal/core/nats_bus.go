@@ -207,17 +207,15 @@ func (b *NATSBus) PublishMatch(ctx context.Context, match Match) error {
 	if err := b.ensureMatchStream(ctx); err != nil {
 		return err
 	}
-	for _, party := range match.Parties {
-		for _, player := range party {
-			subject := fmt.Sprintf(matchSubjectTmpl, player.ID)
-			data, err := json.Marshal(match)
-			if err != nil {
-				return err
-			}
-			_, err = b.js.Publish(ctx, subject, data)
-			if err != nil {
-				return err
-			}
+	for _, player := range match.Players() {
+		subject := fmt.Sprintf(matchSubjectTmpl, player.ID)
+		data, err := json.Marshal(match)
+		if err != nil {
+			return err
+		}
+		_, err = b.js.Publish(ctx, subject, data)
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -230,17 +228,15 @@ func (b *NATSBus) PublishMatchDissolved(ctx context.Context, match Match) error 
 	if err := b.ensureMatchStream(ctx); err != nil {
 		return err
 	}
-	for _, party := range match.Parties {
-		for _, player := range party {
-			subject := fmt.Sprintf(dissolvedSubjectTmpl, player.ID)
-			data, err := json.Marshal(match)
-			if err != nil {
-				return err
-			}
-			_, err = b.js.Publish(ctx, subject, data)
-			if err != nil {
-				return err
-			}
+	for _, player := range match.Players() {
+		subject := fmt.Sprintf(dissolvedSubjectTmpl, player.ID)
+		data, err := json.Marshal(match)
+		if err != nil {
+			return err
+		}
+		_, err = b.js.Publish(ctx, subject, data)
+		if err != nil {
+			return err
 		}
 	}
 	return nil

@@ -210,10 +210,8 @@ func TestRequestMatch_MatchFoundCarriesServer(t *testing.T) {
 	bus.events <- core.MatchEvent{
 		Match: core.Match{
 			MatchId: "m1",
-			Parties: [][]core.Player{
-				{{ID: "p1"}, {ID: "p2"}},
-			},
-			Server: core.Server{Name: "server-a", Address: "10.0.0.1:7777"},
+			Teams:   []core.TeamSeats{{Players: []core.Player{{ID: "p1"}, {ID: "p2"}}}},
+			Server:  core.Server{Name: "server-a", Address: "10.0.0.1:7777"},
 		},
 	}
 
@@ -257,7 +255,7 @@ func TestRequestMatch_DissolvedThenRematchOnOneStream(t *testing.T) {
 	bus.events <- core.MatchEvent{
 		Match: core.Match{
 			MatchId: "m1",
-			Parties: [][]core.Player{{{ID: "p1"}}},
+			Teams:   []core.TeamSeats{{Players: []core.Player{{ID: "p1"}}}},
 			Server:  core.Server{Name: "server-a", Address: "10.0.0.1:7777"},
 		},
 	}

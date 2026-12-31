@@ -148,12 +148,10 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 			// existing behavior.
 			match := event.Match
 			var players []*matchmakingv1.Player
-			for _, p := range match.Parties {
-				for _, player := range p {
-					players = append(players, &matchmakingv1.Player{
-						Id: player.ID,
-					})
-				}
+			for _, player := range match.Players() {
+				players = append(players, &matchmakingv1.Player{
+					Id: player.ID,
+				})
 			}
 			var server *matchmakingv1.Server
 			if match.Server.Name != "" || match.Server.Address != "" {

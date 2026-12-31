@@ -99,12 +99,7 @@ type externalAllocator struct {
 // on the call_errors counter by RPC and recorded on the span; a successful
 // call's round-trip is timed.
 func (a *externalAllocator) AllocateServer(ctx context.Context, match core.Match) (core.Server, error) {
-	players := make([]*externalv1.PlayerInfo, 0, len(match.Parties))
-	for _, party := range match.Parties {
-		for _, p := range party {
-			players = append(players, playerInfo(p))
-		}
-	}
+	players := playerInfoList(match.Players())
 
 	ctx, span := a.tracer.Start(ctx, "matchmaking.external.allocate",
 		trace.WithAttributes(
@@ -159,6 +154,16 @@ func playerInfo(p core.Player) *externalv1.PlayerInfo {
 		Region:         p.Region,
 		QueuedAtUnixMs: p.CreatedAt.UnixMilli(),
 	}
+}
+
+// playerInfoList converts a list of players into the external contract's
+// read-only PlayerInfo payloads.
+func playerInfoList(players []core.Player) []*externalv1.PlayerInfo {
+	list := make([]*externalv1.PlayerInfo, 0, len(players))
+	for _, p := range players {
+		list = append(list, playerInfo(p))
+	}
+	return list
 }
 
 // NewAllocator builds the external allocator client from configuration. The

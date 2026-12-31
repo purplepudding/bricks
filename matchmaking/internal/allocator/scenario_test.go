@@ -372,8 +372,7 @@ func TestScenario_MatchQueuedAllocatedPublished(t *testing.T) {
 	select {
 	case match := <-bus.published:
 		assert.Equal(t, "scenario-match", match.MatchId)
-		assert.Len(t, match.Parties, 1)
-		assert.Len(t, match.Parties[0], 2)
+		assert.Len(t, match.Players(), 2)
 		assert.Equal(t, "server-a", match.Server.Name)
 		assert.Equal(t, "10.0.0.1:7777", match.Server.Address)
 	case <-time.After(5 * time.Second):

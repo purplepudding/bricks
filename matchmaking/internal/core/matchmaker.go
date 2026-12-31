@@ -59,11 +59,32 @@ type Server struct {
 	Address string // Network address the match connects to, host:port; empty when unassigned
 }
 
+// TeamSeats is one team's seated players within a match: the team's label
+// and the players seated on it, in seat order. Matches hold seats keyed by
+// team label (design D8): a match is complete when every configured team
+// of its queue is full, and its size is the sum of the team sizes.
+type TeamSeats struct {
+	Label   string
+	Players []Player
+}
+
 type Match struct {
 	MatchId string // Unique identifier for this match
-	Parties [][]Player
+	Teams   []TeamSeats
 	Server  Server // Server the match is placed on; zero value when unassigned
 	//TODO do we want params back?
+}
+
+// Players returns the match's seated players flattened across its teams,
+// in team order. Consumers that do not care about team composition — the
+// bus fan-out, the allocator request, the MatchFound construction — read
+// the flat roster.
+func (m Match) Players() []Player {
+	players := make([]Player, 0, len(m.Teams))
+	for _, team := range m.Teams {
+		players = append(players, team.Players...)
+	}
+	return players
 }
 
 func (m *Matchmaker) MakeMatch(ctx context.Context) (*Match, error) {

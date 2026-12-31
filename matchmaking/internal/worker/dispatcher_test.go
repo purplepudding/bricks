@@ -67,7 +67,7 @@ func TestWorker_ConcurrentDecisionsAndCleanShutdown(t *testing.T) {
 	for i := 0; i < playerCount; i++ {
 		select {
 		case match := <-bus.published:
-			require.Len(t, match.Parties, 1)
+			require.Len(t, match.Players(), 1)
 		case <-time.After(2 * time.Second):
 			t.Fatal("worker did not publish all matches")
 		}

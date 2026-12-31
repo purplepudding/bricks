@@ -552,7 +552,7 @@ func TestWorker_DecisionSpanAndMatchMetrics(t *testing.T) {
 	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting, CreatedAt: time.Now().Add(-10 * time.Second)}
 	select {
 	case match := <-bus.published:
-		require.Len(t, match.Parties[0], 1)
+		require.Len(t, match.Players(), 1)
 	case <-time.After(2 * time.Second):
 		t.Fatal("worker did not publish the first player")
 	}
@@ -567,7 +567,7 @@ func TestWorker_DecisionSpanAndMatchMetrics(t *testing.T) {
 	bus.players <- core.Player{ID: "p2", State: core.PlayerWaiting, CreatedAt: time.Now().Add(-10 * time.Second)}
 	select {
 	case match := <-bus.published:
-		require.Len(t, match.Parties[0], 1)
+		require.Len(t, match.Players(), 1)
 	case <-time.After(2 * time.Second):
 		t.Fatal("worker did not publish the second player")
 	}

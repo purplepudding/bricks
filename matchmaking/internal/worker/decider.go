@@ -9,6 +9,7 @@ import (
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/lib/clients/grpccli"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -37,13 +38,40 @@ type MatchDecider interface {
 // LocalStubDecider is the local match-resolution strategy used when no
 // external service is configured. It preserves the worker's original
 // behavior: every player is seated into a new match immediately (the empty
-// match id asks the worker to create a new match).
-type LocalStubDecider struct{}
+// match id asks the worker to create a new match). On a queue that
+// configures teams (design D8), each solo match carries a team label: the
+// stub seats players round-robin across the queue's configured teams, so
+// the proposal satisfies the worker's team guardrail and the match result
+// names the team the player was seated on. A queue without teams seats
+// players unlabelled, exactly as before.
+type LocalStubDecider struct {
+	teams []registry.Team
 
-// Decide seats the player into a new match.
-func (LocalStubDecider) Decide(_ context.Context, player core.Player, _ *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
+	mu   sync.Mutex
+	next int // round-robin cursor across the configured teams
+}
+
+// NewLocalStubDecider builds the local strategy for a queue's team
+// configuration. The team list is copied: the caller may mutate its slice
+// afterwards.
+func NewLocalStubDecider(teams []registry.Team) *LocalStubDecider {
+	return &LocalStubDecider{teams: append([]registry.Team(nil), teams...)}
+}
+
+// Decide seats the player into a new match. With a team configuration the
+// seat carries the next team's label in round-robin order; without one, the
+// placement is unlabelled.
+func (d *LocalStubDecider) Decide(_ context.Context, player core.Player, _ *externalv1.MatchPool) (*externalv1.ProposedMatchUpdate, error) {
+	placement := &externalv1.PlayerPlacement{PlayerId: player.ID}
+	if len(d.teams) > 0 {
+		d.mu.Lock()
+		label := d.teams[d.next%len(d.teams)].Label
+		d.next++
+		d.mu.Unlock()
+		placement.TeamLabel = label
+	}
 	return &externalv1.ProposedMatchUpdate{
-		Placements: []*externalv1.PlayerPlacement{{PlayerId: player.ID}},
+		Placements: []*externalv1.PlayerPlacement{placement},
 	}, nil
 }
 
@@ -57,6 +85,16 @@ func playerInfo(p core.Player) *externalv1.PlayerInfo {
 		Region:         p.Region,
 		QueuedAtUnixMs: p.CreatedAt.UnixMilli(),
 	}
+}
+
+// playerInfoList converts a list of players into the external contract's
+// read-only PlayerInfo payloads.
+func playerInfoList(players []core.Player) []*externalv1.PlayerInfo {
+	list := make([]*externalv1.PlayerInfo, 0, len(players))
+	for _, p := range players {
+		list = append(list, playerInfo(p))
+	}
+	return list
 }
 
 // Reconnect backoff for the pool sync stream: each healing attempt waits out
@@ -279,15 +317,17 @@ func (d *externalDecider) reconnect() {
 
 // NewDecider builds the worker's match decider from configuration. An empty
 // external address disables the seam: the local strategy runs and the
-// external service is never called. A non-empty address dials the external
-// service over internal gRPC via grpccli (instrumented: OTel tracing, W3C
-// trace-context propagation, and gRPC stats metrics), opens the pool
-// synchronization stream, and returns an error if either fails — the worker
-// fails loudly at startup rather than silently degrading. The connection
-// lives for the decider's lifetime; the stream's lifetime is the process's.
-func NewDecider(externalAddr string) (MatchDecider, error) {
+// external service is never called; the local strategy is built on the
+// queue's team configuration so its solo matches carry the queue's team
+// labels. A non-empty address dials the external service over internal gRPC
+// via grpccli (instrumented: OTel tracing, W3C trace-context propagation,
+// and gRPC stats metrics), opens the pool synchronization stream, and
+// returns an error if either fails — the worker fails loudly at startup
+// rather than silently degrading. The connection lives for the decider's
+// lifetime; the stream's lifetime is the process's.
+func NewDecider(externalAddr string, teams []registry.Team) (MatchDecider, error) {
 	if externalAddr == "" {
-		return LocalStubDecider{}, nil
+		return NewLocalStubDecider(teams), nil
 	}
 	cc, err := grpccli.New(externalAddr)
 	if err != nil {

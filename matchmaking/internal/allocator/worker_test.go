@@ -206,7 +206,7 @@ func seatedMatch(id string, playerIDs ...string) core.Match {
 	for _, id := range playerIDs {
 		players = append(players, core.Player{ID: id, State: core.PlayerWaiting})
 	}
-	return core.Match{MatchId: id, Parties: [][]core.Player{players}}
+	return core.Match{MatchId: id, Teams: []core.TeamSeats{{Players: players}}}
 }
 
 // TestAllocatorWorker_AllocateAndPublish verifies the allocation loop's
@@ -234,8 +234,7 @@ func TestAllocatorWorker_AllocateAndPublish(t *testing.T) {
 		assert.Equal(t, "m1", match.MatchId)
 		assert.Equal(t, "server-a", match.Server.Name)
 		assert.Equal(t, "10.0.0.1:7777", match.Server.Address)
-		assert.Len(t, match.Parties, 1)
-		assert.Len(t, match.Parties[0], 2)
+		assert.Len(t, match.Players(), 2)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the allocated match to publish")
 	}
@@ -387,12 +386,10 @@ func TestAllocatorWorker_RetryExhaustionDissolves(t *testing.T) {
 	blob := []byte(`{"tier":"gold"}`)
 	bus.allocations <- core.Match{
 		MatchId: "m1",
-		Parties: [][]core.Player{
-			{
-				{ID: "p1", State: core.PlayerWaiting, CreatedAt: staleCreatedAt, QueueID: "ranked", ExternalData: blob},
-				{ID: "p2", State: core.PlayerWaiting, CreatedAt: staleCreatedAt, QueueID: "ranked", ExternalData: blob},
-			},
-		},
+		Teams: []core.TeamSeats{{Players: []core.Player{
+			{ID: "p1", State: core.PlayerWaiting, CreatedAt: staleCreatedAt, QueueID: "ranked", ExternalData: blob},
+			{ID: "p2", State: core.PlayerWaiting, CreatedAt: staleCreatedAt, QueueID: "ranked", ExternalData: blob},
+		}}},
 	}
 
 	// The match dissolves: the dissolution event arrives...
