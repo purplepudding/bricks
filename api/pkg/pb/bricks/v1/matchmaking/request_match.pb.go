@@ -23,8 +23,17 @@ const (
 )
 
 type RequestMatchRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Port          int32                  `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Port  int32                  `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
+	// Matchmaking queue to enroll on. An empty identifier enrolls on the
+	// default queue; an identifier absent from the queue registry is rejected
+	// with INVALID_ARGUMENT.
+	QueueId string `protobuf:"bytes,2,opt,name=queue_id,json=queueId,proto3" json:"queue_id,omitempty"`
+	// Opaque enrollment blob handed to the queue's external matchmaking and
+	// allocation services. Bricks never interprets it; it rides the player
+	// record untouched, including dissolution re-enqueues. Enrollment is
+	// rejected with INVALID_ARGUMENT above 64 KiB.
+	ExternalData  []byte `protobuf:"bytes,3,opt,name=external_data,json=externalData,proto3" json:"external_data,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -64,6 +73,20 @@ func (x *RequestMatchRequest) GetPort() int32 {
 		return x.Port
 	}
 	return 0
+}
+
+func (x *RequestMatchRequest) GetQueueId() string {
+	if x != nil {
+		return x.QueueId
+	}
+	return ""
+}
+
+func (x *RequestMatchRequest) GetExternalData() []byte {
+	if x != nil {
+		return x.ExternalData
+	}
+	return nil
 }
 
 type RequestMatchResponse struct {
@@ -415,9 +438,12 @@ func (x *MatchDissolved) GetMatchId() string {
 }
 
 type Player struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Addr          string                 `protobuf:"bytes,2,opt,name=addr,proto3" json:"addr,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Addr  string                 `protobuf:"bytes,2,opt,name=addr,proto3" json:"addr,omitempty"`
+	// Team label the player is seated in, set when the match is formed and
+	// carried on MatchFound players; empty while the player waits.
+	TeamLabel     string `protobuf:"bytes,3,opt,name=team_label,json=teamLabel,proto3" json:"team_label,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -466,13 +492,22 @@ func (x *Player) GetAddr() string {
 	return ""
 }
 
+func (x *Player) GetTeamLabel() string {
+	if x != nil {
+		return x.TeamLabel
+	}
+	return ""
+}
+
 var File_bricks_v1_matchmaking_request_match_proto protoreflect.FileDescriptor
 
 const file_bricks_v1_matchmaking_request_match_proto_rawDesc = "" +
 	"\n" +
-	")bricks/v1/matchmaking/request_match.proto\x12\x15bricks.v1.matchmaking\x1a\x1cgoogle/api/annotations.proto\")\n" +
+	")bricks/v1/matchmaking/request_match.proto\x12\x15bricks.v1.matchmaking\x1a\x1cgoogle/api/annotations.proto\"i\n" +
 	"\x13RequestMatchRequest\x12\x12\n" +
-	"\x04port\x18\x01 \x01(\x05R\x04port\"\x87\x02\n" +
+	"\x04port\x18\x01 \x01(\x05R\x04port\x12\x19\n" +
+	"\bqueue_id\x18\x02 \x01(\tR\aqueueId\x12#\n" +
+	"\rexternal_data\x18\x03 \x01(\fR\fexternalData\"\x87\x02\n" +
 	"\x14RequestMatchResponse\x12M\n" +
 	"\x0eawaiting_match\x18\x01 \x01(\v2$.bricks.v1.matchmaking.AwaitingMatchH\x00R\rawaitingMatch\x12D\n" +
 	"\vmatch_found\x18\x02 \x01(\v2!.bricks.v1.matchmaking.MatchFoundH\x00R\n" +
@@ -492,10 +527,12 @@ const file_bricks_v1_matchmaking_request_match_proto_rawDesc = "" +
 	"\aplayers\x18\x02 \x03(\v2\x1d.bricks.v1.matchmaking.PlayerR\aplayers\x125\n" +
 	"\x06server\x18\x03 \x01(\v2\x1d.bricks.v1.matchmaking.ServerR\x06server\"+\n" +
 	"\x0eMatchDissolved\x12\x19\n" +
-	"\bmatch_id\x18\x01 \x01(\tR\amatchId\",\n" +
+	"\bmatch_id\x18\x01 \x01(\tR\amatchId\"K\n" +
 	"\x06Player\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr2\xaa\x01\n" +
+	"\x04addr\x18\x02 \x01(\tR\x04addr\x12\x1d\n" +
+	"\n" +
+	"team_label\x18\x03 \x01(\tR\tteamLabel2\xaa\x01\n" +
 	"\x12MatchmakingService\x12\x93\x01\n" +
 	"\fRequestMatch\x12*.bricks.v1.matchmaking.RequestMatchRequest\x1a+.bricks.v1.matchmaking.RequestMatchResponse\"(\x82\xd3\xe4\x93\x02\":\x01*\"\x1d/v1/matchmaking/request-match0\x01B\xe6\x01\n" +
 	"\x19com.bricks.v1.matchmakingB\x11RequestMatchProtoP\x01Z@github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/matchmaking\xa2\x02\x03BVM\xaa\x02\x15Bricks.V1.Matchmaking\xca\x02\x15Bricks\\V1\\Matchmaking\xe2\x02!Bricks\\V1\\Matchmaking\\GPBMetadata\xea\x02\x17Bricks::V1::Matchmakingb\x06proto3"

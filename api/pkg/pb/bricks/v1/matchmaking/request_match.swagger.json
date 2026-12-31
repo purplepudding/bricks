@@ -99,6 +99,10 @@
         },
         "addr": {
           "type": "string"
+        },
+        "teamLabel": {
+          "type": "string",
+          "description": "Team label the player is seated in, set when the match is formed and\ncarried on MatchFound players; empty while the player waits."
         }
       }
     },
@@ -108,6 +112,15 @@
         "port": {
           "type": "integer",
           "format": "int32"
+        },
+        "queueId": {
+          "type": "string",
+          "description": "Matchmaking queue to enroll on. An empty identifier enrolls on the\ndefault queue; an identifier absent from the queue registry is rejected\nwith INVALID_ARGUMENT."
+        },
+        "externalData": {
+          "type": "string",
+          "format": "byte",
+          "description": "Opaque enrollment blob handed to the queue's external matchmaking and\nallocation services. Bricks never interprets it; it rides the player\nrecord untouched, including dissolution re-enqueues. Enrollment is\nrejected with INVALID_ARGUMENT above 64 KiB."
         }
       }
     },

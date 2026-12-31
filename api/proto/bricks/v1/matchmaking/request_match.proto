@@ -7,6 +7,15 @@ option go_package = "bricks/v1/matchmaking";
 
 message RequestMatchRequest {
   int32 port = 1;
+  // Matchmaking queue to enroll on. An empty identifier enrolls on the
+  // default queue; an identifier absent from the queue registry is rejected
+  // with INVALID_ARGUMENT.
+  string queue_id = 2;
+  // Opaque enrollment blob handed to the queue's external matchmaking and
+  // allocation services. Bricks never interprets it; it rides the player
+  // record untouched, including dissolution re-enqueues. Enrollment is
+  // rejected with INVALID_ARGUMENT above 64 KiB.
+  bytes external_data = 3;
 }
 
 message RequestMatchResponse {
@@ -48,6 +57,9 @@ message MatchDissolved {
 message Player {
   string id = 1;
   string addr = 2;
+  // Team label the player is seated in, set when the match is formed and
+  // carried on MatchFound players; empty while the player waits.
+  string team_label = 3;
 }
 
 service MatchmakingService {
