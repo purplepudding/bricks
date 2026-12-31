@@ -92,14 +92,16 @@ func TestPoolMatchmaker_NewMatchPerPlayerWhenSizeOne(t *testing.T) {
 	assert.NotEqual(t, u1.GetMatchId(), u2.GetMatchId())
 }
 
-// TestPoolMatchmaker_TeamIndexIsZero verifies placements carry team_index 0
-// (no team or server allocator exists yet).
-func TestPoolMatchmaker_TeamIndexIsZero(t *testing.T) {
+// TestPoolMatchmaker_PlaceholderTeamLabel verifies placements carry an empty
+// team label until the core knows the queue's teams: the reference core does
+// not invent labels (team-aware placement arrives with per-team pool
+// occupancy).
+func TestPoolMatchmaker_PlaceholderTeamLabel(t *testing.T) {
 	core := NewPoolMatchmaker(2)
 	u, err := core.Decide(&externalv1.PlayerInfo{Id: "p1"}, &externalv1.MatchPool{})
 	require.NoError(t, err)
 	require.Len(t, u.GetPlacements(), 1)
-	assert.Equal(t, int32(0), u.GetPlacements()[0].GetTeamIndex())
+	assert.Equal(t, "", u.GetPlacements()[0].GetTeamLabel())
 }
 
 // TestPoolMatchmaker_MatchIDsAreUUIDs verifies matches the core opens are

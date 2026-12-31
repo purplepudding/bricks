@@ -12,8 +12,9 @@
 // Contract semantics for external implementers:
 //
 //   - Player information is read-only input. Implementations receive player
-//     identity, address, latency, region, and enqueue time; they MUST NOT
-//     expect to modify Bricks state through these fields.
+//     identity, address, latency, region, enqueue time, and the opaque
+//     enrollment blob; they MUST NOT expect to modify Bricks state through
+//     these fields.
 //   - Immediacy obligation: an implementation SHALL return a proposed match
 //     update the instant it is decided — without batching, without waiting for
 //     pool synchronization, and without performing additional work.

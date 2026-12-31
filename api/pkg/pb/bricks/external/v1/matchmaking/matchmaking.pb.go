@@ -12,8 +12,9 @@
 // Contract semantics for external implementers:
 //
 //   - Player information is read-only input. Implementations receive player
-//     identity, address, latency, region, and enqueue time; they MUST NOT
-//     expect to modify Bricks state through these fields.
+//     identity, address, latency, region, enqueue time, and the opaque
+//     enrollment blob; they MUST NOT expect to modify Bricks state through
+//     these fields.
 //   - Immediacy obligation: an implementation SHALL return a proposed match
 //     update the instant it is decided — without batching, without waiting for
 //     pool synchronization, and without performing additional work.
@@ -60,8 +61,12 @@ type PlayerInfo struct {
 	Region string `protobuf:"bytes,4,opt,name=region,proto3" json:"region,omitempty"`
 	// Time the player was enqueued for matchmaking, unix milliseconds.
 	QueuedAtUnixMs int64 `protobuf:"varint,5,opt,name=queued_at_unix_ms,json=queuedAtUnixMs,proto3" json:"queued_at_unix_ms,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Opaque enrollment blob supplied by the player at enrollment. Bricks
+	// never interprets it; it is read-only passthrough for the external
+	// service's own use (capped at 64 KiB at enrollment).
+	ExternalData  []byte `protobuf:"bytes,6,opt,name=external_data,json=externalData,proto3" json:"external_data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PlayerInfo) Reset() {
@@ -129,6 +134,13 @@ func (x *PlayerInfo) GetQueuedAtUnixMs() int64 {
 	return 0
 }
 
+func (x *PlayerInfo) GetExternalData() []byte {
+	if x != nil {
+		return x.ExternalData
+	}
+	return nil
+}
+
 // MatchInfo describes an open match Bricks holds. party_count is the number
 // of players seated in the match; it is the figure external implementations
 // compare against the configured match size when deciding whether a match
@@ -140,7 +152,11 @@ type MatchInfo struct {
 	// Players seated in the match so far.
 	Players []*PlayerInfo `protobuf:"bytes,2,rep,name=players,proto3" json:"players,omitempty"`
 	// Number of players seated in the match.
-	PartyCount    int32 `protobuf:"varint,3,opt,name=party_count,json=partyCount,proto3" json:"party_count,omitempty"`
+	PartyCount int32 `protobuf:"varint,3,opt,name=party_count,json=partyCount,proto3" json:"party_count,omitempty"`
+	// Per-team occupancy of the match: one entry per configured team with the
+	// players seated on it so far. External implementations place players by
+	// team label; a match publishes when every team is full.
+	Teams         []*TeamOccupancy `protobuf:"bytes,4,rep,name=teams,proto3" json:"teams,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -196,6 +212,77 @@ func (x *MatchInfo) GetPartyCount() int32 {
 	return 0
 }
 
+func (x *MatchInfo) GetTeams() []*TeamOccupancy {
+	if x != nil {
+		return x.Teams
+	}
+	return nil
+}
+
+// TeamOccupancy is one team's seat occupancy within an open match.
+type TeamOccupancy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Label of the team, as configured for the match's queue.
+	Label string `protobuf:"bytes,1,opt,name=label,proto3" json:"label,omitempty"`
+	// Seats the team provides; the team is full at this many seated players.
+	Size int32 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	// Players seated on the team so far.
+	Seated        int32 `protobuf:"varint,3,opt,name=seated,proto3" json:"seated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TeamOccupancy) Reset() {
+	*x = TeamOccupancy{}
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TeamOccupancy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TeamOccupancy) ProtoMessage() {}
+
+func (x *TeamOccupancy) ProtoReflect() protoreflect.Message {
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TeamOccupancy.ProtoReflect.Descriptor instead.
+func (*TeamOccupancy) Descriptor() ([]byte, []int) {
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TeamOccupancy) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *TeamOccupancy) GetSize() int32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *TeamOccupancy) GetSeated() int32 {
+	if x != nil {
+		return x.Seated
+	}
+	return 0
+}
+
 // MatchPool is a snapshot of the open match pool. The version increases
 // monotonically with every propagation, so an external service can detect
 // missed updates (for example after a reconnection) and resync. The view may
@@ -213,7 +300,7 @@ type MatchPool struct {
 
 func (x *MatchPool) Reset() {
 	*x = MatchPool{}
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[2]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -225,7 +312,7 @@ func (x *MatchPool) String() string {
 func (*MatchPool) ProtoMessage() {}
 
 func (x *MatchPool) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[2]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -238,7 +325,7 @@ func (x *MatchPool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MatchPool.ProtoReflect.Descriptor instead.
 func (*MatchPool) Descriptor() ([]byte, []int) {
-	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{2}
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *MatchPool) GetVersion() uint64 {
@@ -255,21 +342,24 @@ func (x *MatchPool) GetMatches() []*MatchInfo {
 	return nil
 }
 
-// PlayerPlacement seats a player into a match. team_index is always 0 until a
-// team or server allocator exists; proposals carry no server information.
+// PlayerPlacement seats a player into a match. team_label identifies the
+// team the player is placed on by its configured label; Bricks rejects
+// placements whose label is not configured for the player's queue.
+// Proposals carry no server information.
 type PlayerPlacement struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Identity of the player being seated.
 	PlayerId string `protobuf:"bytes,1,opt,name=player_id,json=playerId,proto3" json:"player_id,omitempty"`
-	// Index of the team the player is placed on; always 0 for now.
-	TeamIndex     int32 `protobuf:"varint,2,opt,name=team_index,json=teamIndex,proto3" json:"team_index,omitempty"`
+	// Label of the team the player is placed on, as configured for the
+	// player's queue.
+	TeamLabel     string `protobuf:"bytes,2,opt,name=team_label,json=teamLabel,proto3" json:"team_label,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PlayerPlacement) Reset() {
 	*x = PlayerPlacement{}
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[3]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -281,7 +371,7 @@ func (x *PlayerPlacement) String() string {
 func (*PlayerPlacement) ProtoMessage() {}
 
 func (x *PlayerPlacement) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[3]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -294,7 +384,7 @@ func (x *PlayerPlacement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlayerPlacement.ProtoReflect.Descriptor instead.
 func (*PlayerPlacement) Descriptor() ([]byte, []int) {
-	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{3}
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *PlayerPlacement) GetPlayerId() string {
@@ -304,11 +394,11 @@ func (x *PlayerPlacement) GetPlayerId() string {
 	return ""
 }
 
-func (x *PlayerPlacement) GetTeamIndex() int32 {
+func (x *PlayerPlacement) GetTeamLabel() string {
 	if x != nil {
-		return x.TeamIndex
+		return x.TeamLabel
 	}
-	return 0
+	return ""
 }
 
 // ProposedMatchUpdate is a proposed placement decision. It carries a match
@@ -330,7 +420,7 @@ type ProposedMatchUpdate struct {
 
 func (x *ProposedMatchUpdate) Reset() {
 	*x = ProposedMatchUpdate{}
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[4]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -342,7 +432,7 @@ func (x *ProposedMatchUpdate) String() string {
 func (*ProposedMatchUpdate) ProtoMessage() {}
 
 func (x *ProposedMatchUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[4]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -355,7 +445,7 @@ func (x *ProposedMatchUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProposedMatchUpdate.ProtoReflect.Descriptor instead.
 func (*ProposedMatchUpdate) Descriptor() ([]byte, []int) {
-	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{4}
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ProposedMatchUpdate) GetMatchId() string {
@@ -383,7 +473,7 @@ type SubmitPlayerRequest struct {
 
 func (x *SubmitPlayerRequest) Reset() {
 	*x = SubmitPlayerRequest{}
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[5]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -395,7 +485,7 @@ func (x *SubmitPlayerRequest) String() string {
 func (*SubmitPlayerRequest) ProtoMessage() {}
 
 func (x *SubmitPlayerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[5]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -408,7 +498,7 @@ func (x *SubmitPlayerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitPlayerRequest.ProtoReflect.Descriptor instead.
 func (*SubmitPlayerRequest) Descriptor() ([]byte, []int) {
-	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{5}
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *SubmitPlayerRequest) GetPlayer() *PlayerInfo {
@@ -429,7 +519,7 @@ type SubmitPlayerResponse struct {
 
 func (x *SubmitPlayerResponse) Reset() {
 	*x = SubmitPlayerResponse{}
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[6]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -441,7 +531,7 @@ func (x *SubmitPlayerResponse) String() string {
 func (*SubmitPlayerResponse) ProtoMessage() {}
 
 func (x *SubmitPlayerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[6]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -454,7 +544,7 @@ func (x *SubmitPlayerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitPlayerResponse.ProtoReflect.Descriptor instead.
 func (*SubmitPlayerResponse) Descriptor() ([]byte, []int) {
-	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{6}
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SubmitPlayerResponse) GetUpdate() *ProposedMatchUpdate {
@@ -475,7 +565,7 @@ type SyncPoolRequest struct {
 
 func (x *SyncPoolRequest) Reset() {
 	*x = SyncPoolRequest{}
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[7]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -487,7 +577,7 @@ func (x *SyncPoolRequest) String() string {
 func (*SyncPoolRequest) ProtoMessage() {}
 
 func (x *SyncPoolRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[7]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -500,7 +590,7 @@ func (x *SyncPoolRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncPoolRequest.ProtoReflect.Descriptor instead.
 func (*SyncPoolRequest) Descriptor() ([]byte, []int) {
-	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{7}
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *SyncPoolRequest) GetPool() *MatchPool {
@@ -520,7 +610,7 @@ type SyncPoolResponse struct {
 
 func (x *SyncPoolResponse) Reset() {
 	*x = SyncPoolResponse{}
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[8]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -532,7 +622,7 @@ func (x *SyncPoolResponse) String() string {
 func (*SyncPoolResponse) ProtoMessage() {}
 
 func (x *SyncPoolResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[8]
+	mi := &file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -545,14 +635,14 @@ func (x *SyncPoolResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncPoolResponse.ProtoReflect.Descriptor instead.
 func (*SyncPoolResponse) Descriptor() ([]byte, []int) {
-	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{8}
+	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP(), []int{9}
 }
 
 var File_bricks_external_v1_matchmaking_matchmaking_proto protoreflect.FileDescriptor
 
 const file_bricks_external_v1_matchmaking_matchmaking_proto_rawDesc = "" +
 	"\n" +
-	"0bricks/external/v1/matchmaking/matchmaking.proto\x12\x1ebricks.external.v1.matchmaking\"\x98\x01\n" +
+	"0bricks/external/v1/matchmaking/matchmaking.proto\x12\x1ebricks.external.v1.matchmaking\"\xbd\x01\n" +
 	"\n" +
 	"PlayerInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
@@ -560,19 +650,25 @@ const file_bricks_external_v1_matchmaking_matchmaking_proto_rawDesc = "" +
 	"\n" +
 	"latency_ms\x18\x03 \x01(\x05R\tlatencyMs\x12\x16\n" +
 	"\x06region\x18\x04 \x01(\tR\x06region\x12)\n" +
-	"\x11queued_at_unix_ms\x18\x05 \x01(\x03R\x0equeuedAtUnixMs\"\x8d\x01\n" +
+	"\x11queued_at_unix_ms\x18\x05 \x01(\x03R\x0equeuedAtUnixMs\x12#\n" +
+	"\rexternal_data\x18\x06 \x01(\fR\fexternalData\"\xd2\x01\n" +
 	"\tMatchInfo\x12\x19\n" +
 	"\bmatch_id\x18\x01 \x01(\tR\amatchId\x12D\n" +
 	"\aplayers\x18\x02 \x03(\v2*.bricks.external.v1.matchmaking.PlayerInfoR\aplayers\x12\x1f\n" +
 	"\vparty_count\x18\x03 \x01(\x05R\n" +
-	"partyCount\"j\n" +
+	"partyCount\x12C\n" +
+	"\x05teams\x18\x04 \x03(\v2-.bricks.external.v1.matchmaking.TeamOccupancyR\x05teams\"Q\n" +
+	"\rTeamOccupancy\x12\x14\n" +
+	"\x05label\x18\x01 \x01(\tR\x05label\x12\x12\n" +
+	"\x04size\x18\x02 \x01(\x05R\x04size\x12\x16\n" +
+	"\x06seated\x18\x03 \x01(\x05R\x06seated\"j\n" +
 	"\tMatchPool\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12C\n" +
 	"\amatches\x18\x02 \x03(\v2).bricks.external.v1.matchmaking.MatchInfoR\amatches\"M\n" +
 	"\x0fPlayerPlacement\x12\x1b\n" +
 	"\tplayer_id\x18\x01 \x01(\tR\bplayerId\x12\x1d\n" +
 	"\n" +
-	"team_index\x18\x02 \x01(\x05R\tteamIndex\"\x81\x01\n" +
+	"team_label\x18\x02 \x01(\tR\tteamLabel\"\x81\x01\n" +
 	"\x13ProposedMatchUpdate\x12\x19\n" +
 	"\bmatch_id\x18\x01 \x01(\tR\amatchId\x12O\n" +
 	"\n" +
@@ -602,34 +698,36 @@ func file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescGZIP() []byte 
 	return file_bricks_external_v1_matchmaking_matchmaking_proto_rawDescData
 }
 
-var file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_bricks_external_v1_matchmaking_matchmaking_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_bricks_external_v1_matchmaking_matchmaking_proto_goTypes = []any{
 	(*PlayerInfo)(nil),           // 0: bricks.external.v1.matchmaking.PlayerInfo
 	(*MatchInfo)(nil),            // 1: bricks.external.v1.matchmaking.MatchInfo
-	(*MatchPool)(nil),            // 2: bricks.external.v1.matchmaking.MatchPool
-	(*PlayerPlacement)(nil),      // 3: bricks.external.v1.matchmaking.PlayerPlacement
-	(*ProposedMatchUpdate)(nil),  // 4: bricks.external.v1.matchmaking.ProposedMatchUpdate
-	(*SubmitPlayerRequest)(nil),  // 5: bricks.external.v1.matchmaking.SubmitPlayerRequest
-	(*SubmitPlayerResponse)(nil), // 6: bricks.external.v1.matchmaking.SubmitPlayerResponse
-	(*SyncPoolRequest)(nil),      // 7: bricks.external.v1.matchmaking.SyncPoolRequest
-	(*SyncPoolResponse)(nil),     // 8: bricks.external.v1.matchmaking.SyncPoolResponse
+	(*TeamOccupancy)(nil),        // 2: bricks.external.v1.matchmaking.TeamOccupancy
+	(*MatchPool)(nil),            // 3: bricks.external.v1.matchmaking.MatchPool
+	(*PlayerPlacement)(nil),      // 4: bricks.external.v1.matchmaking.PlayerPlacement
+	(*ProposedMatchUpdate)(nil),  // 5: bricks.external.v1.matchmaking.ProposedMatchUpdate
+	(*SubmitPlayerRequest)(nil),  // 6: bricks.external.v1.matchmaking.SubmitPlayerRequest
+	(*SubmitPlayerResponse)(nil), // 7: bricks.external.v1.matchmaking.SubmitPlayerResponse
+	(*SyncPoolRequest)(nil),      // 8: bricks.external.v1.matchmaking.SyncPoolRequest
+	(*SyncPoolResponse)(nil),     // 9: bricks.external.v1.matchmaking.SyncPoolResponse
 }
 var file_bricks_external_v1_matchmaking_matchmaking_proto_depIdxs = []int32{
 	0, // 0: bricks.external.v1.matchmaking.MatchInfo.players:type_name -> bricks.external.v1.matchmaking.PlayerInfo
-	1, // 1: bricks.external.v1.matchmaking.MatchPool.matches:type_name -> bricks.external.v1.matchmaking.MatchInfo
-	3, // 2: bricks.external.v1.matchmaking.ProposedMatchUpdate.placements:type_name -> bricks.external.v1.matchmaking.PlayerPlacement
-	0, // 3: bricks.external.v1.matchmaking.SubmitPlayerRequest.player:type_name -> bricks.external.v1.matchmaking.PlayerInfo
-	4, // 4: bricks.external.v1.matchmaking.SubmitPlayerResponse.update:type_name -> bricks.external.v1.matchmaking.ProposedMatchUpdate
-	2, // 5: bricks.external.v1.matchmaking.SyncPoolRequest.pool:type_name -> bricks.external.v1.matchmaking.MatchPool
-	5, // 6: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SubmitPlayer:input_type -> bricks.external.v1.matchmaking.SubmitPlayerRequest
-	7, // 7: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SyncPool:input_type -> bricks.external.v1.matchmaking.SyncPoolRequest
-	6, // 8: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SubmitPlayer:output_type -> bricks.external.v1.matchmaking.SubmitPlayerResponse
-	8, // 9: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SyncPool:output_type -> bricks.external.v1.matchmaking.SyncPoolResponse
-	8, // [8:10] is the sub-list for method output_type
-	6, // [6:8] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	2, // 1: bricks.external.v1.matchmaking.MatchInfo.teams:type_name -> bricks.external.v1.matchmaking.TeamOccupancy
+	1, // 2: bricks.external.v1.matchmaking.MatchPool.matches:type_name -> bricks.external.v1.matchmaking.MatchInfo
+	4, // 3: bricks.external.v1.matchmaking.ProposedMatchUpdate.placements:type_name -> bricks.external.v1.matchmaking.PlayerPlacement
+	0, // 4: bricks.external.v1.matchmaking.SubmitPlayerRequest.player:type_name -> bricks.external.v1.matchmaking.PlayerInfo
+	5, // 5: bricks.external.v1.matchmaking.SubmitPlayerResponse.update:type_name -> bricks.external.v1.matchmaking.ProposedMatchUpdate
+	3, // 6: bricks.external.v1.matchmaking.SyncPoolRequest.pool:type_name -> bricks.external.v1.matchmaking.MatchPool
+	6, // 7: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SubmitPlayer:input_type -> bricks.external.v1.matchmaking.SubmitPlayerRequest
+	8, // 8: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SyncPool:input_type -> bricks.external.v1.matchmaking.SyncPoolRequest
+	7, // 9: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SubmitPlayer:output_type -> bricks.external.v1.matchmaking.SubmitPlayerResponse
+	9, // 10: bricks.external.v1.matchmaking.ExternalMatchmakingSyncedPoolService.SyncPool:output_type -> bricks.external.v1.matchmaking.SyncPoolResponse
+	9, // [9:11] is the sub-list for method output_type
+	7, // [7:9] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_bricks_external_v1_matchmaking_matchmaking_proto_init() }
@@ -643,7 +741,7 @@ func file_bricks_external_v1_matchmaking_matchmaking_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bricks_external_v1_matchmaking_matchmaking_proto_rawDesc), len(file_bricks_external_v1_matchmaking_matchmaking_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

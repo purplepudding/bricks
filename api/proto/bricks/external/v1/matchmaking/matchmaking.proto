@@ -8,8 +8,9 @@ syntax = "proto3";
 // Contract semantics for external implementers:
 //
 //   - Player information is read-only input. Implementations receive player
-//     identity, address, latency, region, and enqueue time; they MUST NOT
-//     expect to modify Bricks state through these fields.
+//     identity, address, latency, region, enqueue time, and the opaque
+//     enrollment blob; they MUST NOT expect to modify Bricks state through
+//     these fields.
 //   - Immediacy obligation: an implementation SHALL return a proposed match
 //     update the instant it is decided — without batching, without waiting for
 //     pool synchronization, and without performing additional work.
@@ -41,6 +42,10 @@ message PlayerInfo {
   string region = 4;
   // Time the player was enqueued for matchmaking, unix milliseconds.
   int64 queued_at_unix_ms = 5;
+  // Opaque enrollment blob supplied by the player at enrollment. Bricks
+  // never interprets it; it is read-only passthrough for the external
+  // service's own use (capped at 64 KiB at enrollment).
+  bytes external_data = 6;
 }
 
 // MatchInfo describes an open match Bricks holds. party_count is the number
@@ -54,6 +59,20 @@ message MatchInfo {
   repeated PlayerInfo players = 2;
   // Number of players seated in the match.
   int32 party_count = 3;
+  // Per-team occupancy of the match: one entry per configured team with the
+  // players seated on it so far. External implementations place players by
+  // team label; a match publishes when every team is full.
+  repeated TeamOccupancy teams = 4;
+}
+
+// TeamOccupancy is one team's seat occupancy within an open match.
+message TeamOccupancy {
+  // Label of the team, as configured for the match's queue.
+  string label = 1;
+  // Seats the team provides; the team is full at this many seated players.
+  int32 size = 2;
+  // Players seated on the team so far.
+  int32 seated = 3;
 }
 
 // MatchPool is a snapshot of the open match pool. The version increases
@@ -68,13 +87,16 @@ message MatchPool {
   repeated MatchInfo matches = 2;
 }
 
-// PlayerPlacement seats a player into a match. team_index is always 0 until a
-// team or server allocator exists; proposals carry no server information.
+// PlayerPlacement seats a player into a match. team_label identifies the
+// team the player is placed on by its configured label; Bricks rejects
+// placements whose label is not configured for the player's queue.
+// Proposals carry no server information.
 message PlayerPlacement {
   // Identity of the player being seated.
   string player_id = 1;
-  // Index of the team the player is placed on; always 0 for now.
-  int32 team_index = 2;
+  // Label of the team the player is placed on, as configured for the
+  // player's queue.
+  string team_label = 2;
 }
 
 // ProposedMatchUpdate is a proposed placement decision. It carries a match

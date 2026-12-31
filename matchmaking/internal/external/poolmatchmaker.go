@@ -107,7 +107,10 @@ func (p *PoolMatchmaker) Decide(player *externalv1.PlayerInfo, pool *externalv1.
 	return &externalv1.ProposedMatchUpdate{
 		MatchId: matchID,
 		Placements: []*externalv1.PlayerPlacement{
-			{PlayerId: player.GetId(), TeamIndex: 0},
+			// TODO(multi-queue): the core does not know the queue's teams
+			// yet; placements carry an empty team label until team-aware
+			// placement lands (pool occupancy carries per-team seats).
+			{PlayerId: player.GetId()},
 		},
 	}, nil
 }
