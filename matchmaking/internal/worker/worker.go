@@ -27,6 +27,13 @@ const (
 	reasonNotSeated    = "not_seated"    // the proposal does not seat the player it was made for
 )
 
+// drainDeadline bounds how long the worker's retirement drain may take after
+// its context is cancelled: in-flight decisions complete within the window
+// and the applier applies the results it received, after which the worker
+// exits regardless — a stuck decision or a slow bus call cannot wedge a
+// queue's retirement (design D5).
+const drainDeadline = 5 * time.Second
+
 // WorkerConfig holds the configuration for the matchmaking worker. The knobs
 // come from the queue's registry configuration (design D11): the supervisor
 // builds one config per registry queue with WorkerConfigFromQueue, so a
@@ -152,7 +159,14 @@ func (w *Worker) queueAttr() attribute.KeyValue {
 // Run starts the worker loop. It continuously dequeues players and issues
 // match decisions concurrently (bounded by Concurrency), keeping multiple
 // decisions in flight; accepted proposals are published and the pool snapshot
-// is refreshed on each acceptance. It returns when the context is cancelled.
+// is refreshed on each acceptance.
+//
+// Cancelling the context stops the dequeue loop and the worker drains:
+// decisions already in flight run to completion — a match in progress is
+// applied and published rather than abandoned — and the applier applies the
+// results it received before exiting. The drain is bounded by drainDeadline
+// (design D5 — queue retirement stops the worker once seated work has
+// drained). It returns the context's error.
 func (w *Worker) Run(ctx context.Context) error {
 	// Seed the waiting-player snapshot so membership checks have a baseline.
 	w.refreshQueue(ctx)
@@ -160,21 +174,42 @@ func (w *Worker) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// applyCtx outlives ctx: on cancellation the dequeue loop stops, but
+	// decisions already in flight and the applier keep running until seated
+	// work has drained (design D5). applyCancel releases it once the drain
+	// is done.
+	applyCtx, applyCancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer applyCancel()
+
 	// Bound the number of in-flight decisions.
 	limits := make(chan struct{}, max(1, int(w.cfg.Concurrency)))
 	results := make(chan decisionResult)
 
-	go w.applyResults(ctx, results)
+	// applyStop closes when the drain is done issuing work: the applier
+	// exits once it has applied every result it received; a decision that
+	// completes after that drops its result. applyDone closes once the
+	// applier has exited.
+	applyStop := make(chan struct{})
+	applyDone := make(chan struct{})
+	go func() {
+		defer close(applyDone)
+		w.applyResults(applyCtx, results, applyStop)
+	}()
+
+	// decisions counts the decision goroutines: the drain waits for them
+	// (bounded) before closing the applier.
+	var decisions sync.WaitGroup
 
 	// The leaver sweep is the queue-scoped counterpart of the former
 	// service-level cleanup goroutine (design D7): each worker removes
 	// its own queue's leavers with the queue's timeout and patchiness.
 	go w.sweepLeavers(ctx)
 
+runLoop:
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			break runLoop
 		default:
 		}
 
@@ -183,7 +218,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			// Check if it's a context cancellation
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				break runLoop
 			default:
 				// Temporary error, continue trying
 				time.Sleep(100 * time.Millisecond)
@@ -205,16 +240,22 @@ func (w *Worker) Run(ctx context.Context) error {
 		select {
 		case limits <- struct{}{}:
 		case <-ctx.Done():
+			// Cancelling before the decision could start: release the claim;
+			// the drain below runs with nothing new in flight.
 			w.unmarkInFlight(player.ID)
-			return ctx.Err()
+			break runLoop
 		}
 
+		decisions.Add(1)
 		go func(player core.Player, pool *externalv1.MatchPool) {
-			defer func() { <-limits }()
+			defer func() { <-limits; decisions.Done() }()
 
 			// One span per decision; the external delegation (when the seam
-			// is active) runs as its child inside the decider.
-			ctx, span := w.tracer.Start(ctx, "matchmaking.decide",
+			// is active) runs as its child inside the decider. The decision
+			// runs on the drain-safe context: an in-flight decision completes
+			// after cancellation so a match in progress is applied and
+			// published rather than abandoned (design D5).
+			ctx, span := w.tracer.Start(applyCtx, "matchmaking.decide",
 				trace.WithAttributes(
 					attribute.String("matchmaking.player.id", player.ID),
 					attribute.Int64("matchmaking.pool.version", int64(pool.GetVersion())),
@@ -243,11 +284,44 @@ func (w *Worker) Run(ctx context.Context) error {
 
 			select {
 			case results <- decisionResult{player: player, proposal: proposal, err: err, span: span}:
-			case <-ctx.Done():
+			case <-applyStop:
+				// The drain closed the applier before this result could be
+				// applied: release the in-flight claim and end the span.
+				w.unmarkInFlight(player.ID)
 				span.End()
 			}
 		}(player, pool)
 	}
+
+	// Drain: seated work completes before the worker exits (design D5).
+	// In-flight decisions finish within drainDeadline, then the applier is
+	// closed and given the window left to apply every result it received. A
+	// decision that outlives the window drops its result once the applier
+	// closes, and applyCancel ends the applier's remaining bus work: a stuck
+	// decision or a slow bus call cannot wedge a queue's retirement.
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), drainDeadline)
+	defer drainCancel()
+
+	decided := make(chan struct{})
+	go func() {
+		decisions.Wait()
+		close(decided)
+	}()
+
+	select {
+	case <-decided:
+	case <-drainCtx.Done():
+	}
+
+	// Stop issuing work: the applier applies what it received, then exits.
+	close(applyStop)
+
+	select {
+	case <-applyDone:
+	case <-drainCtx.Done():
+	}
+
+	return ctx.Err()
 }
 
 // sweepLeavers periodically removes players that have been waiting on the
@@ -321,13 +395,15 @@ type decisionResult struct {
 
 // applyResults validates and applies decision outcomes serially, keeping the
 // guardrail state (in-flight claims, seated players, retry counts) consistent.
-func (w *Worker) applyResults(ctx context.Context, results <-chan decisionResult) {
+// It exits when the drain closes applyStop, after applying every result it
+// received: seated work drains before the worker exits (design D5).
+func (w *Worker) applyResults(ctx context.Context, results <-chan decisionResult, applyStop <-chan struct{}) {
 	for {
 		select {
-		case <-ctx.Done():
-			return
 		case res := <-results:
 			w.handleDecision(ctx, res)
+		case <-applyStop:
+			return
 		}
 	}
 }
@@ -968,6 +1044,35 @@ func (w *Worker) InFlightCount() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return len(w.inFlight)
+}
+
+// Waiters returns the players still waiting on the worker's queue: the bus's
+// listing minus the players the worker has seated or has a decision in flight
+// for. Queue retirement uses it to signal the players still waiting when a
+// queue is removed (design D5): the worker owns the seated and in-flight
+// state, so it owns the waiter view. The player stream is never purged on
+// dequeue, so the listing alone over-reports — players seated by accepted
+// proposals and players dequeued for a decision are subtracted.
+func (w *Worker) Waiters(ctx context.Context) ([]core.Player, error) {
+	players, err := w.bus.ListQueuedPlayers(ctx, w.cfg.QueueID)
+	if err != nil {
+		return nil, err
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	waiters := make([]core.Player, 0, len(players))
+	for _, p := range players {
+		if _, ok := w.seated[p.ID]; ok {
+			continue // seated by an accepted proposal: no longer waiting
+		}
+		if _, ok := w.inFlight[p.ID]; ok {
+			continue // dequeued with a decision in flight: not waiting
+		}
+		waiters = append(waiters, p)
+	}
+	return waiters, nil
 }
 
 // RejectionsByReason returns a copy of the guardrail rejection counters keyed

@@ -24,6 +24,18 @@ const defaultAllocationRetries = 3
 // slowing the retry-then-success path.
 const allocationRetryBackoff = 100 * time.Millisecond
 
+// drainDeadline bounds the retirement drain: in-flight allocations complete
+// (publishing or dissolving their match) before the worker exits, and the
+// allocation queue gets a bounded window to be drained (design D5).
+const drainDeadline = 5 * time.Second
+
+// drainFetchWindow bounds each dequeue attempt during the drain: the
+// allocation queue's dequeue long-polls, so the drain's final empty attempt
+// would otherwise wait out the dequeue window before declaring the queue
+// drained. The shorter window keeps an empty-queue drain tail short while
+// still picking up a match the draining match worker enqueued moments ago.
+const drainFetchWindow = 500 * time.Millisecond
+
 // AllocatorWorkerConfig holds the configuration for the allocator worker.
 type AllocatorWorkerConfig struct {
 	// Concurrency bounds the allocation calls the worker keeps in flight;
@@ -87,16 +99,34 @@ func NewAllocatorWorker(bus core.MatchmakingBus, allocator ServerAllocator, cfg 
 // concurrently (bounded by Concurrency), publishing each match once its
 // server is allocated. A duplicate redelivery of a match already being
 // allocated is skipped — the in-flight allocation publishes the result — so
-// at most one allocation call per match is in flight. It returns when the
-// context is cancelled.
+// at most one allocation call per match is in flight.
+//
+// Cancelling the context stops the dequeue loop and the worker drains:
+// allocations already in flight run to completion — a match in progress
+// publishes (or dissolves) rather than being abandoned — and matches still
+// on the allocation queue get a bounded window to be picked up and completed.
+// The drain is bounded by drainDeadline (design D5 — queue retirement stops
+// the loop once seated work has drained). It returns the context's error.
 func (w *AllocatorWorker) Run(ctx context.Context) error {
+	// applyCtx outlives ctx: on cancellation the dequeue loop stops, but
+	// allocations already in flight run to completion so a match in progress
+	// publishes (or dissolves) rather than being abandoned mid-flight
+	// (design D5). applyCancel releases it once the drain is done.
+	applyCtx, applyCancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer applyCancel()
+
 	// Bound the number of in-flight allocation calls.
 	limits := make(chan struct{}, max(1, int(w.cfg.Concurrency)))
 
+	// allocations counts the allocation goroutines: the drain waits for them
+	// (bounded) before the worker exits.
+	var allocations sync.WaitGroup
+
+runLoop:
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			break runLoop
 		default:
 		}
 
@@ -107,42 +137,120 @@ func (w *AllocatorWorker) Run(ctx context.Context) error {
 			// failure is temporary — wait out the backoff and dequeue again.
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				break runLoop
 			default:
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
 		}
 
-		// At most one in-flight allocation per match: queue delivery is at
-		// least once, and a redelivered duplicate of a match whose allocation
-		// is already in flight is skipped — the in-flight allocation publishes
-		// the result, and the allocator's idempotency obligation caps any
-		// duplicate server claim regardless.
-		w.mu.Lock()
-		if _, dup := w.inFlight[match.MatchId]; dup {
-			w.mu.Unlock()
+		// At most one in-flight allocation per match.
+		if !w.claim(match.MatchId, ctx) {
 			continue
 		}
-		w.inFlight[match.MatchId] = struct{}{}
-		w.metrics.inFlight.Add(ctx, 1)
-		w.mu.Unlock()
 
 		// Bound concurrency; if shutting down, release the claim and stop.
 		select {
 		case limits <- struct{}{}:
 		case <-ctx.Done():
 			w.finishAllocation(ctx, match.MatchId)
-			return ctx.Err()
+			break runLoop
 		}
 
-		go func(match core.Match) {
-			defer func() {
-				<-limits
-				w.finishAllocation(ctx, match.MatchId)
-			}()
-			w.allocate(ctx, match)
-		}(match)
+		w.startAllocation(&allocations, limits, applyCtx, match)
+	}
+
+	// Drain: seated work completes before the worker exits (design D5).
+	w.drain(&allocations, limits, applyCtx)
+
+	return ctx.Err()
+}
+
+// claim marks the match's allocation in flight, reporting false when a
+// duplicate is already in flight: queue delivery is at least once, and a
+// redelivered duplicate of a match whose allocation is already running is
+// skipped — the in-flight allocation publishes the result, and the
+// allocator's idempotency obligation caps any duplicate server claim
+// regardless.
+func (w *AllocatorWorker) claim(matchID string, ctx context.Context) bool {
+	w.mu.Lock()
+	if _, dup := w.inFlight[matchID]; dup {
+		w.mu.Unlock()
+		return false
+	}
+	w.inFlight[matchID] = struct{}{}
+	w.metrics.inFlight.Add(ctx, 1)
+	w.mu.Unlock()
+	return true
+}
+
+// startAllocation spawns one bounded allocation: the claim is held until the
+// allocation resolves (published, dissolved, or abandoned), the limits
+// semaphore is released on exit, and the allocations counter marks the
+// goroutine's completion for the drain. The allocation runs on the drain-safe
+// context: an in-flight allocation completes after cancellation so a match in
+// progress publishes rather than abandons (design D5).
+func (w *AllocatorWorker) startAllocation(allocations *sync.WaitGroup, limits chan struct{}, applyCtx context.Context, match core.Match) {
+	allocations.Add(1)
+	go func(match core.Match) {
+		defer func() {
+			<-limits
+			w.finishAllocation(applyCtx, match.MatchId)
+			allocations.Done()
+		}()
+		w.allocate(applyCtx, match)
+	}(match)
+}
+
+// drain completes the retirement drain: matches still on the allocation queue
+// get a bounded window to be picked up and completed — the draining match
+// worker may have enqueued a completed match moments ago — then every
+// allocation goroutine is awaited within drainDeadline. Each dequeue attempt
+// is bounded by drainFetchWindow so the queue's long-poll does not stretch
+// the drain; an allocation that outlives the window publishes or dissolves in
+// the background once its call resolves: retirement is bounded, not
+// guaranteed-synchronous (design D5).
+func (w *AllocatorWorker) drain(allocations *sync.WaitGroup, limits chan struct{}, applyCtx context.Context) {
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), drainDeadline)
+	defer drainCancel()
+
+fetchLoop:
+	for {
+		fetchCtx, fetchCancel := context.WithTimeout(drainCtx, drainFetchWindow)
+		match, err := w.bus.DequeueMatchAwaitingAllocation(fetchCtx, w.cfg.QueueID)
+		fetchCancel()
+		if err != nil {
+			// Empty window (queue drained) or a failed attempt: stop picking
+			// up; the in-flight allocations still complete below.
+			break fetchLoop
+		}
+
+		if !w.claim(match.MatchId, drainCtx) {
+			continue
+		}
+
+		select {
+		case limits <- struct{}{}:
+		case <-drainCtx.Done():
+			// The drain window expired before the allocation could start:
+			// release the claim. The match stays acked but unallocated —
+			// redelivery picks it up if the queue is ever re-added.
+			w.finishAllocation(drainCtx, match.MatchId)
+			break fetchLoop
+		}
+
+		w.startAllocation(allocations, limits, applyCtx, match)
+	}
+
+	// Await the in-flight allocations, bounded by the drain window.
+	done := make(chan struct{})
+	go func() {
+		allocations.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-drainCtx.Done():
 	}
 }
 

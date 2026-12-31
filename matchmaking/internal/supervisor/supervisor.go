@@ -38,6 +38,13 @@ import (
 // over a handful of queues.
 const reconcileInterval = 5 * time.Second
 
+// retireTimeout bounds a queue's retirement work — listing the players still
+// waiting and signaling their dissolution — after the queue's worker and
+// allocation loop have exited: retirement never hangs on the bus or the
+// worker's state (design D5). The queue's stop itself is acknowledged
+// immediately; only the retirement follow-up is bounded.
+const retireTimeout = 5 * time.Second
+
 // Supervisor reconciles one match worker and one allocation loop per registry
 // queue against the live registry: queues added since the last reconciliation
 // get theirs started, and queues removed from it get theirs stopped.
@@ -51,10 +58,12 @@ type Supervisor struct {
 }
 
 // queueRun is one queue's lifecycle: the context its worker and allocation
-// loop run under, and the channel that closes once both have exited. The
-// queue's connections close after its loops exit.
+// loop run under, the queue's match worker (retirement reads its waiter
+// view once the loops have exited), and the channel that closes once both
+// loops have exited. The queue's connections close after its loops exit.
 type queueRun struct {
 	cancel context.CancelFunc
+	worker *worker.Worker
 	done   chan struct{}
 }
 
@@ -127,10 +136,12 @@ func (s *Supervisor) reconcile(ctx context.Context) {
 			"allocation_enabled", queue.AllocatorAddr != "")
 	}
 
-	// Stop the queues removed from the registry. The worker and allocation
-	// loop stop with their queue: in-flight work is abandoned on cancellation
-	// — queue retirement's graceful drain (dissolving waiting players,
-	// completing matches in progress) lands with the retirement work.
+	// Stop the queues removed from the registry: the worker and allocation
+	// loop stop with their queue. The stop is acknowledged immediately — the
+	// queue leaves the running set and Queues() — and retirement runs
+	// asynchronously: the loops drain their seated work (a match in progress
+	// publishes rather than abandons, design D5), then the players still
+	// waiting are signaled dissolved and removed from the queue.
 	for queueID, run := range s.running {
 		if current.Has(queueID) {
 			continue
@@ -138,6 +149,64 @@ func (s *Supervisor) reconcile(ctx context.Context) {
 		run.cancel()
 		delete(s.running, queueID)
 		slog.Info("supervisor: stopped queue", "queue", queueID)
+		go s.retire(queueID, run)
+	}
+}
+
+// retire completes a queue's retirement after its worker and allocation loop
+// have exited: the players still waiting on the queue get their dissolution
+// signaled and are removed from it (design D5). It runs asynchronously after
+// the queue leaves the running set — the stop itself is acknowledged
+// immediately, and the bounded waiter work must not block reconciliation.
+//
+// The queue's re-addition is honored: if the live registry configures the
+// queue again before retirement completes, a new run serves it — its waiting
+// players are matched again, not dissolved.
+func (s *Supervisor) retire(queueID string, run *queueRun) {
+	// Wait for the queue's loops to drain seated work before reading the
+	// waiter view: the worker's seated and in-flight state settles as its
+	// drain completes, and the retirement is bounded by the loops' own
+	// drain deadline plus this bounded window.
+	<-run.done
+
+	// Re-check the live registry: a queue re-added while its retirement was
+	// in flight is served by a new run. Dissolving its waiters would fight
+	// the new worker's matches — skip the dissolution.
+	if s.live.Has(queueID) {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), retireTimeout)
+	defer cancel()
+
+	waiters, err := run.worker.Waiters(ctx)
+	if err != nil {
+		slog.Warn("supervisor: could not list waiters for retirement",
+			"queue", queueID, "err", err)
+		return
+	}
+
+	for _, player := range waiters {
+		// The queue has no match to dissolve: signal the dissolution for
+		// the player alone, so the player-facing path reports the match
+		// that never was rather than leaving the player waiting on a queue
+		// that no longer exists.
+		match := core.Match{
+			Teams: []core.TeamSeats{{Players: []core.Player{player}}},
+		}
+		if err := s.bus.PublishMatchDissolved(ctx, match); err != nil {
+			slog.Warn("supervisor: failed to signal player dissolution",
+				"queue", queueID, "player", player.ID, "err", err)
+		}
+		// Remove the player from the queue: best effort — the queue's
+		// stream entry is the player's waiter record, and a failed removal
+		// leaves it listed until the queue is re-added and served again.
+		if err := s.bus.RemovePlayer(ctx, queueID, player.ID); err != nil {
+			slog.Warn("supervisor: failed to remove player from retired queue",
+				"queue", queueID, "player", player.ID, "err", err)
+		}
+		slog.Info("supervisor: dissolved waiting player",
+			"queue", queueID, "player", player.ID)
 	}
 }
 
@@ -189,6 +258,7 @@ func (s *Supervisor) startQueue(ctx context.Context, queue registry.Queue) (*que
 	}
 
 	w := worker.NewWorker(s.bus, decider, worker.WorkerConfigFromQueue(queue))
+	run.worker = w
 
 	// The allocation loop: the queue's allocator on a connection the
 	// supervisor owns, scoped to the queue by its registry configuration
