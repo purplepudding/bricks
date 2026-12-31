@@ -18,7 +18,7 @@ import (
 
 // Matchmaker interface for matchmaking logic
 type Matchmaker interface {
-	RequestMatch(ctx context.Context, playerID string) (<-chan []core.Player, error)
+	RequestMatch(ctx context.Context, queueID string, playerID string) (<-chan []core.Player, error)
 }
 
 // MatchmakingService holds matchmaking service logic
@@ -62,8 +62,11 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 		attribute.String("player.id", playerID),
 	)
 
-	// Call the matchmaker interface to persist and enqueue the player
-	resChan, err := s.matchmaker.RequestMatch(ctx, playerID)
+	// Call the matchmaker interface to persist and enqueue the player.
+	// TODO(multi-queue): the queue id arrives on RequestMatchRequest and is
+	// validated against the live registry (empty → default queue); until the
+	// proto lands, enroll on the empty id placeholder.
+	resChan, err := s.matchmaker.RequestMatch(ctx, "", playerID)
 	if err != nil {
 		return s.reportError(span, err)
 	}
@@ -89,8 +92,11 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 	for {
 		select {
 		case <-ctx.Done():
-			// Stream closed (client disconnect) - clean up leaver
-			s.bus.RemovePlayer(ctx, playerID)
+			// Stream closed (client disconnect) - clean up leaver.
+			// TODO(multi-queue): remove from the player's queue once the
+			// enrollment path carries the queue id (the queue-scoped bus
+			// cannot clean up without it).
+			_ = s.bus.RemovePlayer(ctx, "", playerID)
 			return s.reportError(span, ctx.Err())
 		case event := <-matchChan:
 			if event.Dissolved {

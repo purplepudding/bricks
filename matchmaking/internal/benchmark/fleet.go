@@ -57,6 +57,7 @@ func RunFleet(ctx context.Context, cfg Config, instances []FleetInstance) (*Resu
 			MatchSize:   cfg.MatchSize,
 			Concurrency: cfg.Concurrency,
 			MaxRetries:  cfg.MaxRetries,
+			QueueID:     benchmarkQueueID,
 		}, worker.WithSharedPool(pool))
 		workers = append(workers, w)
 		go func() { done <- w.Run(runCtx) }()
@@ -74,7 +75,7 @@ func RunFleet(ctx context.Context, cfg Config, instances []FleetInstance) (*Resu
 	// remaining players are seated in incomplete matches (stranded) or were
 	// dropped at the retry cap.
 	quiescent := func() bool {
-		queued, err := bus.ListQueuedPlayers(runCtx)
+		queued, err := bus.ListQueuedPlayers(runCtx, benchmarkQueueID)
 		if err != nil || len(queued) > 0 {
 			return false
 		}

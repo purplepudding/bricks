@@ -29,16 +29,17 @@ func NewMatchmaker(store PlayerStore, bus MatchmakingBus) *Matchmaker {
 }
 
 // RequestMatch makes the player available for matchmaking by enqueueing them onto
-// the matchmaking queue. The queue record (identity, state waiting, enqueue time)
-// is the player's persisted state; no separate store write is needed.
-func (m *Matchmaker) RequestMatch(ctx context.Context, playerID string) (<-chan []Player, error) {
+// the given queue's matchmaking queue. The queue record (identity, state waiting,
+// enqueue time) is the player's persisted state; no separate store write is
+// needed.
+func (m *Matchmaker) RequestMatch(ctx context.Context, queueID string, playerID string) (<-chan []Player, error) {
 	player := Player{
 		ID:        playerID,
 		State:     PlayerWaiting,
 		CreatedAt: time.Now(),
 	}
 
-	err := m.bus.EnqueuePlayer(ctx, player)
+	err := m.bus.EnqueuePlayer(ctx, queueID, player)
 	if err != nil {
 		return nil, err
 	}

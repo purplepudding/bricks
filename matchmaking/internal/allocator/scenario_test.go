@@ -27,15 +27,20 @@ import (
 // allocation, and the allocator worker allocates through the external
 // allocator seam over bufconn and publishes the result.
 //
-// The players-queue dequeue and per-player subscription paths are stubs in
-// the production NATS bus (they limit how far the flow runs outside fakes),
-// so the scenario bus implements them with real queue/subscription semantics:
-// everything else — the guardrail, the allocation queue hand-off, the
-// allocator client seam, retry/dissolution, and the bus publish path — runs
+// The per-player subscription path is a stub in the production NATS bus (it
+// limits how far the flow runs outside fakes), so the scenario bus implements
+// the bus itself with real queue/subscription semantics: everything else —
+// the guardrail, the queue-scoped bus calls, the allocation queue hand-off,
+// the allocator client seam, retry/dissolution, and the publish path — runs
 // the shipped code.
 // ---------------------------------------------------------------------------
 
-const scenarioMatchSize = 2
+const (
+	scenarioMatchSize = 2
+	// scenarioQueueID is the queue both scenario workers serve; the scenario
+	// bus is single-queue and ignores the id on its calls.
+	scenarioQueueID = "scenario"
+)
 
 // scenarioBus is an in-memory MatchmakingBus with real queue semantics for
 // the scenario: a FIFO players queue, a FIFO allocation queue, per-player
@@ -72,7 +77,7 @@ func newScenarioBus() *scenarioBus {
 	return b
 }
 
-func (b *scenarioBus) EnqueuePlayer(_ context.Context, player core.Player) error {
+func (b *scenarioBus) EnqueuePlayer(_ context.Context, _ string, player core.Player) error {
 	b.enqueueMu.Lock()
 	b.enqueued = append(b.enqueued, player)
 	b.enqueueMu.Unlock()
@@ -83,7 +88,7 @@ func (b *scenarioBus) EnqueuePlayer(_ context.Context, player core.Player) error
 	return nil
 }
 
-func (b *scenarioBus) DequeuePlayer(ctx context.Context) (core.Player, error) {
+func (b *scenarioBus) DequeuePlayer(ctx context.Context, _ string) (core.Player, error) {
 	// Wake waiters when the context is cancelled.
 	stopped := make(chan struct{})
 	defer close(stopped)
@@ -151,7 +156,7 @@ func (b *scenarioBus) SubscribeMatch(_ context.Context, playerID string) (<-chan
 	return ch, nil
 }
 
-func (b *scenarioBus) EnqueueMatchAwaitingAllocation(_ context.Context, match core.Match) error {
+func (b *scenarioBus) EnqueueMatchAwaitingAllocation(_ context.Context, _ string, match core.Match) error {
 	b.allocMu.Lock()
 	defer b.allocMu.Unlock()
 	b.allocs = append(b.allocs, match)
@@ -159,7 +164,7 @@ func (b *scenarioBus) EnqueueMatchAwaitingAllocation(_ context.Context, match co
 	return nil
 }
 
-func (b *scenarioBus) DequeueMatchAwaitingAllocation(ctx context.Context) (core.Match, error) {
+func (b *scenarioBus) DequeueMatchAwaitingAllocation(ctx context.Context, _ string) (core.Match, error) {
 	// Wake waiters when the context is cancelled.
 	stopped := make(chan struct{})
 	defer close(stopped)
@@ -187,7 +192,7 @@ func (b *scenarioBus) DequeueMatchAwaitingAllocation(ctx context.Context) (core.
 	return m, nil
 }
 
-func (b *scenarioBus) RemovePlayer(_ context.Context, playerID string) error {
+func (b *scenarioBus) RemovePlayer(_ context.Context, _, playerID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for i, p := range b.players {
@@ -199,7 +204,7 @@ func (b *scenarioBus) RemovePlayer(_ context.Context, playerID string) error {
 	return nil
 }
 
-func (b *scenarioBus) ListQueuedPlayers(context.Context) ([]core.Player, error) {
+func (b *scenarioBus) ListQueuedPlayers(context.Context, string) ([]core.Player, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := make([]core.Player, len(b.players))
@@ -289,11 +294,12 @@ func scenarioWorkers(t *testing.T, ctx context.Context, bus *scenarioBus, decide
 		// Non-empty enables allocation (design D5/D6): completed tracked
 		// matches are enqueued for allocation instead of published.
 		AllocatorAddr: "allocator.scenario:80",
+		QueueID:       scenarioQueueID,
 	})
 	done := make(chan error, 1)
 	go func() { done <- mm.Run(ctx) }()
 
-	aw := NewAllocatorWorker(bus, seam, AllocatorWorkerConfig{Concurrency: 1})
+	aw := NewAllocatorWorker(bus, seam, AllocatorWorkerConfig{Concurrency: 1, QueueID: scenarioQueueID})
 	doneA := make(chan error, 1)
 	go func() { doneA <- aw.Run(ctx) }()
 
@@ -358,8 +364,8 @@ func TestScenario_MatchQueuedAllocatedPublished(t *testing.T) {
 	sub2, err := bus.SubscribeMatch(ctx, "p2")
 	require.NoError(t, err)
 
-	bus.EnqueuePlayer(ctx, stalePlayer("p1"))
-	bus.EnqueuePlayer(ctx, stalePlayer("p2"))
+	bus.EnqueuePlayer(ctx, scenarioQueueID, stalePlayer("p1"))
+	bus.EnqueuePlayer(ctx, scenarioQueueID, stalePlayer("p2"))
 
 	// The completed match flows through the allocation queue and publishes
 	// with its allocated server.
@@ -427,8 +433,8 @@ func TestScenario_AllocatorFailureDissolves(t *testing.T) {
 	sub2, err := bus.SubscribeMatch(ctx, "p2")
 	require.NoError(t, err)
 
-	bus.EnqueuePlayer(ctx, stalePlayer("p1"))
-	bus.EnqueuePlayer(ctx, stalePlayer("p2"))
+	bus.EnqueuePlayer(ctx, scenarioQueueID, stalePlayer("p1"))
+	bus.EnqueuePlayer(ctx, scenarioQueueID, stalePlayer("p2"))
 
 	// The match dissolves: the dissolution reaches both subscriptions.
 	for _, sub := range []<-chan core.MatchEvent{sub1, sub2} {

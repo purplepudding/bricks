@@ -12,6 +12,7 @@ import (
 	"github.com/purplepudding/bricks/lib/observability"
 	matchmakingcfg "github.com/purplepudding/bricks/matchmaking/config"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"github.com/purplepudding/bricks/matchmaking/internal/worker"
 	"go.opentelemetry.io/otel"
 )
@@ -67,6 +68,10 @@ func main() {
 		// directly. The allocator worker runs separately and consumes the
 		// allocation queue.
 		AllocatorAddr: cfg.AllocatorAddr,
+		// TODO(multi-queue): the supervisor constructs one worker per
+		// registry queue; until it lands, this binary serves the default
+		// queue (design D10).
+		QueueID: registry.DefaultQueueID,
 	}
 
 	// Wire the match decider seam. An empty external address disables the

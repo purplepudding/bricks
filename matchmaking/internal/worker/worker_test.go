@@ -32,7 +32,7 @@ type fakeBus struct {
 
 var _ core.MatchmakingBus = (*fakeBus)(nil)
 
-func (f *fakeBus) EnqueuePlayer(ctx context.Context, player core.Player) error {
+func (f *fakeBus) EnqueuePlayer(ctx context.Context, _ string, player core.Player) error {
 	f.mu.Lock()
 	f.requeued = append(f.requeued, player)
 	f.mu.Unlock()
@@ -44,7 +44,7 @@ func (f *fakeBus) EnqueuePlayer(ctx context.Context, player core.Player) error {
 	}
 }
 
-func (f *fakeBus) DequeuePlayer(ctx context.Context) (core.Player, error) {
+func (f *fakeBus) DequeuePlayer(ctx context.Context, _ string) (core.Player, error) {
 	select {
 	case p := <-f.players:
 		return p, nil
@@ -75,7 +75,7 @@ func (f *fakeBus) SubscribeMatch(ctx context.Context, playerID string) (<-chan c
 	return nil, nil
 }
 
-func (f *fakeBus) EnqueueMatchAwaitingAllocation(ctx context.Context, match core.Match) error {
+func (f *fakeBus) EnqueueMatchAwaitingAllocation(ctx context.Context, _ string, match core.Match) error {
 	select {
 	case f.allocations <- match:
 		return nil
@@ -84,7 +84,7 @@ func (f *fakeBus) EnqueueMatchAwaitingAllocation(ctx context.Context, match core
 	}
 }
 
-func (f *fakeBus) DequeueMatchAwaitingAllocation(ctx context.Context) (core.Match, error) {
+func (f *fakeBus) DequeueMatchAwaitingAllocation(ctx context.Context, _ string) (core.Match, error) {
 	select {
 	case m := <-f.allocations:
 		return m, nil
@@ -93,11 +93,11 @@ func (f *fakeBus) DequeueMatchAwaitingAllocation(ctx context.Context) (core.Matc
 	}
 }
 
-func (f *fakeBus) RemovePlayer(ctx context.Context, playerID string) error {
+func (f *fakeBus) RemovePlayer(ctx context.Context, _, playerID string) error {
 	return nil
 }
 
-func (f *fakeBus) ListQueuedPlayers(ctx context.Context) ([]core.Player, error) {
+func (f *fakeBus) ListQueuedPlayers(ctx context.Context, _ string) ([]core.Player, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.queuedPlayers, nil

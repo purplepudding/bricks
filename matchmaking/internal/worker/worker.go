@@ -36,6 +36,11 @@ type WorkerConfig struct {
 	NATSURL          string
 	LeaverTimeout    time.Duration
 	LeaverPatchiness time.Duration
+	// QueueID is the matchmaking queue this worker serves: every queue
+	// operation (player dequeue, re-enqueue, allocation enqueue, queue
+	// listing) is scoped to it (design D7). The supervisor constructs one
+	// worker per registry queue; a single worker never crosses queues.
+	QueueID string
 	// MaxRetries caps how often a player may be re-enqueued after its
 	// proposed match update is rejected; zero selects defaultMaxRetries.
 	MaxRetries int32
@@ -139,7 +144,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		default:
 		}
 
-		player, err := w.bus.DequeuePlayer(ctx)
+		player, err := w.bus.DequeuePlayer(ctx, w.cfg.QueueID)
 		if err != nil {
 			// Check if it's a context cancellation
 			select {
@@ -275,7 +280,7 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 		w.mu.Unlock()
 		finish("rejected:"+reason, nil)
 		if requeue != nil {
-			if err := w.bus.EnqueuePlayer(ctx, *requeue); err != nil {
+			if err := w.bus.EnqueuePlayer(ctx, w.cfg.QueueID, *requeue); err != nil {
 				slog.Error("failed to re-enqueue player after proposal rejection",
 					"player", res.player.ID, "err", err)
 			}
@@ -296,7 +301,7 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 		w.mu.Unlock()
 		finish("rejected:"+mergeReason, nil)
 		if requeue != nil {
-			if err := w.bus.EnqueuePlayer(ctx, *requeue); err != nil {
+			if err := w.bus.EnqueuePlayer(ctx, w.cfg.QueueID, *requeue); err != nil {
 				slog.Error("failed to re-enqueue player after pool rejection",
 					"player", res.player.ID, "err", err)
 			}
@@ -325,7 +330,7 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 			// players' wait for a published match ends there, not here,
 			// so the matched/time-to-match metrics are recorded on that
 			// publish path instead.
-			if err := w.bus.EnqueueMatchAwaitingAllocation(ctx, match); err != nil {
+			if err := w.bus.EnqueueMatchAwaitingAllocation(ctx, w.cfg.QueueID, match); err != nil {
 				slog.Error("failed to enqueue match for allocation",
 					"match", match.MatchId, "err", err)
 			}
@@ -600,7 +605,7 @@ func (w *Worker) poolSnapshot() *externalv1.MatchPool {
 
 // refreshQueue re-reads the waiting-player snapshot from the bus.
 func (w *Worker) refreshQueue(ctx context.Context) {
-	players, err := w.bus.ListQueuedPlayers(ctx)
+	players, err := w.bus.ListQueuedPlayers(ctx, w.cfg.QueueID)
 	if err != nil {
 		slog.Error("failed to list queued players", "err", err)
 		return
@@ -613,7 +618,7 @@ func (w *Worker) refreshQueue(ctx context.Context) {
 // refreshPool propagates the updated pool immediately after an acceptance:
 // the waiting-player snapshot is re-read and the pool version advances.
 func (w *Worker) refreshPool(ctx context.Context) {
-	players, err := w.bus.ListQueuedPlayers(ctx)
+	players, err := w.bus.ListQueuedPlayers(ctx, w.cfg.QueueID)
 	if err != nil {
 		slog.Error("failed to refresh queued players after acceptance", "err", err)
 	}

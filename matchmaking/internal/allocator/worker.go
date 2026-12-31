@@ -31,6 +31,11 @@ type AllocatorWorkerConfig struct {
 	// zero or negative selects the default (1). Allocation runs in this
 	// worker's own loop, so it never stalls match-decision processing.
 	Concurrency int32
+	// QueueID is the matchmaking queue this worker serves: it dequeues from
+	// that queue's allocation queue and re-enqueues dissolved players onto
+	// that queue's player queue (design D7). The supervisor constructs one
+	// allocator worker per registry queue.
+	QueueID string
 }
 
 // AllocatorWorker implements the allocation loop: dequeue a completed match
@@ -90,7 +95,7 @@ func (w *AllocatorWorker) Run(ctx context.Context) error {
 		default:
 		}
 
-		match, err := w.bus.DequeueMatchAwaitingAllocation(ctx)
+		match, err := w.bus.DequeueMatchAwaitingAllocation(ctx, w.cfg.QueueID)
 		if err != nil {
 			// Check if it's a context cancellation; otherwise the queue is
 			// empty (the dequeue long-poll waited out its window) or the
@@ -195,7 +200,9 @@ func (w *AllocatorWorker) dissolve(ctx context.Context, match core.Match) {
 			player := p
 			player.CreatedAt = requeuedAt
 			player.State = core.PlayerWaiting
-			if err := w.bus.EnqueuePlayer(ctx, player); err != nil {
+			// Dissolution re-enqueues onto this worker's queue: the match was
+			// allocated (or not) for this queue, so its players return to it.
+			if err := w.bus.EnqueuePlayer(ctx, w.cfg.QueueID, player); err != nil {
 				slog.Error("failed to re-enqueue player after dissolution",
 					"player", p.ID, "err", err)
 			}

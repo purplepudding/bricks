@@ -141,7 +141,7 @@ func generateLoad(ctx context.Context, bus core.MatchmakingBus, cfg Config) erro
 			State:     core.PlayerWaiting,
 			CreatedAt: time.Now(),
 		}
-		if err := bus.EnqueuePlayer(ctx, player); err != nil {
+		if err := bus.EnqueuePlayer(ctx, benchmarkQueueID, player); err != nil {
 			return fmt.Errorf("enqueue %s: %w", player.ID, err)
 		}
 		if i < cfg.Players-1 {

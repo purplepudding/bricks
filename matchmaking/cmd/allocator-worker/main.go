@@ -12,6 +12,7 @@ import (
 	matchmakingcfg "github.com/purplepudding/bricks/matchmaking/config"
 	"github.com/purplepudding/bricks/matchmaking/internal/allocator"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"go.opentelemetry.io/otel"
 )
 
@@ -60,9 +61,12 @@ func main() {
 		return
 	}
 
-	// Create worker
+	// Create worker. TODO(multi-queue): the supervisor runs one allocation
+	// loop per registry queue and this binary is retired (design D5); until
+	// it lands, this worker serves the default queue (design D10).
 	w := allocator.NewAllocatorWorker(bus, alloc, allocator.AllocatorWorkerConfig{
 		Concurrency: cfg.AllocatorConcurrency,
+		QueueID:     registry.DefaultQueueID,
 	})
 
 	slog.Info("starting allocator worker", "allocator", cfg.AllocatorAddr)

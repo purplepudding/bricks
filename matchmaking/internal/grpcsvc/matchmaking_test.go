@@ -27,7 +27,7 @@ import (
 // bus subscription, which the test drives directly.
 type fakeMatchmaker struct{}
 
-func (fakeMatchmaker) RequestMatch(_ context.Context, _ string) (<-chan []core.Player, error) {
+func (fakeMatchmaker) RequestMatch(_ context.Context, _, _ string) (<-chan []core.Player, error) {
 	return make(chan []core.Player), nil // never delivers
 }
 
@@ -43,9 +43,9 @@ type fakeBus struct {
 
 var _ core.MatchmakingBus = (*fakeBus)(nil)
 
-func (f *fakeBus) EnqueuePlayer(context.Context, core.Player) error { return nil }
+func (f *fakeBus) EnqueuePlayer(context.Context, string, core.Player) error { return nil }
 
-func (f *fakeBus) DequeuePlayer(context.Context) (core.Player, error) {
+func (f *fakeBus) DequeuePlayer(context.Context, string) (core.Player, error) {
 	return core.Player{}, nil
 }
 
@@ -57,22 +57,22 @@ func (f *fakeBus) SubscribeMatch(context.Context, string) (<-chan core.MatchEven
 	return f.events, nil
 }
 
-func (f *fakeBus) EnqueueMatchAwaitingAllocation(context.Context, core.Match) error {
+func (f *fakeBus) EnqueueMatchAwaitingAllocation(context.Context, string, core.Match) error {
 	return nil
 }
 
-func (f *fakeBus) DequeueMatchAwaitingAllocation(context.Context) (core.Match, error) {
+func (f *fakeBus) DequeueMatchAwaitingAllocation(context.Context, string) (core.Match, error) {
 	return core.Match{}, nil
 }
 
-func (f *fakeBus) RemovePlayer(_ context.Context, playerID string) error {
+func (f *fakeBus) RemovePlayer(_ context.Context, _, playerID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removed = append(f.removed, playerID)
 	return nil
 }
 
-func (f *fakeBus) ListQueuedPlayers(context.Context) ([]core.Player, error) {
+func (f *fakeBus) ListQueuedPlayers(context.Context, string) ([]core.Player, error) {
 	return nil, nil
 }
 
