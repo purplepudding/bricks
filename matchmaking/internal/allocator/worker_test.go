@@ -384,12 +384,13 @@ func TestAllocatorWorker_RetryExhaustionDissolves(t *testing.T) {
 	go func() { done <- w.Run(ctx) }()
 
 	staleCreatedAt := time.Now().Add(-time.Hour)
+	blob := []byte(`{"tier":"gold"}`)
 	bus.allocations <- core.Match{
 		MatchId: "m1",
 		Parties: [][]core.Player{
 			{
-				{ID: "p1", State: core.PlayerWaiting, CreatedAt: staleCreatedAt},
-				{ID: "p2", State: core.PlayerWaiting, CreatedAt: staleCreatedAt},
+				{ID: "p1", State: core.PlayerWaiting, CreatedAt: staleCreatedAt, QueueID: "ranked", ExternalData: blob},
+				{ID: "p2", State: core.PlayerWaiting, CreatedAt: staleCreatedAt, QueueID: "ranked", ExternalData: blob},
 			},
 		},
 	}
@@ -411,7 +412,9 @@ func TestAllocatorWorker_RetryExhaustionDissolves(t *testing.T) {
 	}
 
 	// Every seated player is re-enqueued with a fresh wait budget: the
-	// stale CreatedAt is replaced, and the players are waiting again.
+	// stale CreatedAt is replaced, and the players are waiting again. The
+	// record rides untouched otherwise: queue id and external data survive
+	// the dissolution re-enqueue (design D9).
 	requeued := bus.RequeuedPlayers()
 	require.Len(t, requeued, 2)
 	for _, p := range requeued {
@@ -419,6 +422,10 @@ func TestAllocatorWorker_RetryExhaustionDissolves(t *testing.T) {
 		assert.Equal(t, core.PlayerWaiting, p.State)
 		assert.Greater(t, p.CreatedAt.UnixMilli(), staleCreatedAt.UnixMilli(),
 			"re-enqueued players must carry a fresh wait budget")
+		assert.Equal(t, "ranked", p.QueueID,
+			"dissolution re-enqueue must preserve the player's queue")
+		assert.Equal(t, blob, p.ExternalData,
+			"dissolution re-enqueue must preserve the player's external data")
 	}
 
 	// The retry cap was honored: the initial call plus the bounded retries,

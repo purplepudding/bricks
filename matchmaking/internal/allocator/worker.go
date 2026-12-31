@@ -197,6 +197,11 @@ func (w *AllocatorWorker) dissolve(ctx context.Context, match core.Match) {
 	requeuedAt := time.Now()
 	for _, party := range match.Parties {
 		for _, p := range party {
+			// The record is preserved as-is except the wait budget: only
+			// CreatedAt and State are refreshed. QueueID and ExternalData
+			// ride back to the queue with the player untouched (design D9),
+			// so the player re-enters matchmaking carrying its queue and
+			// blob.
 			player := p
 			player.CreatedAt = requeuedAt
 			player.State = core.PlayerWaiting

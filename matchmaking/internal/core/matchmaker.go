@@ -29,12 +29,15 @@ func NewMatchmaker(store PlayerStore, bus MatchmakingBus) *Matchmaker {
 }
 
 // RequestMatch makes the player available for matchmaking by enqueueing them onto
-// the given queue's matchmaking queue. The queue record (identity, state waiting,
-// enqueue time) is the player's persisted state; no separate store write is
-// needed.
+// the given queue's matchmaking queue. The queue record (identity, queue id,
+// state waiting, enqueue time) is the player's persisted state; no separate
+// store write is needed. TODO(multi-queue): the enrollment blob rides the
+// record once the wire carries it (external_data is set at enrollment, design
+// D9).
 func (m *Matchmaker) RequestMatch(ctx context.Context, queueID string, playerID string) (<-chan []Player, error) {
 	player := Player{
 		ID:        playerID,
+		QueueID:   queueID,
 		State:     PlayerWaiting,
 		CreatedAt: time.Now(),
 	}

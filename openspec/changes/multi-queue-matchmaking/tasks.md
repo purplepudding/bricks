@@ -14,7 +14,7 @@
 ## 3. Queue-scoped bus and player record
 
 - [x] 3.1 Scope the bus per queue: player streams `matchmaking.players.{queue_id}`, allocation subjects `matchmaking.allocation.{queue_id}` with per-queue durable consumer names; update the `MatchmakingBus` interface, `NATSBus`, and the `ValkeyBus` stub; verify with unit tests: players on queue A are not returned by queue B's dequeue, allocation matches flow only on their queue's subject, and the existing per-player match-found/dissolved subject tests still pass
-- [ ] 3.2 Carry `queue_id`, `external_data`, and `TeamLabel` on the player queue record (label set at seating); dissolution re-enqueue preserves queue and blob; verify with unit tests: record shape and dissolution re-enqueue behavior
+- [x] 3.2 Carry `queue_id`, `external_data`, and `TeamLabel` on the player queue record (label set at seating); dissolution re-enqueue preserves queue and blob; verify with unit tests: record shape and dissolution re-enqueue behavior
 
 ## 4. Contract changes
 
