@@ -49,7 +49,7 @@
 ## 9. Integration and close-out
 
 - [x] 9.1 End-to-end two-queue verification: queues with different team configs, players enrolled on both, matches publish with team labels, external data reaches mock external services and the allocator, and a queue retired mid-wait signals its waiters; verify with `mage integrationTest matchmaking` green
-- [ ] 9.2 Full-suite verification: `go fmt ./...`, `mage test`, `mage integrationTest settings`; verify all green
+- [x] 9.2 Full-suite verification: `go fmt ./...`, `mage test`, `mage integrationTest settings`; verify all green
 - [ ] 9.3 Spec validity: `openspec validate multi-queue-matchmaking --strict`; verify valid
 
 ## Workflow follow-up

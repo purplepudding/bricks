@@ -9,9 +9,7 @@ import (
 	"github.com/purplepudding/bricks/lib/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -40,16 +38,23 @@ func TestIntegration_GetServiceSettings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-			require.NoError(t, err)
-			defer func() {
-				_ = cc.Close()
-			}()
-
-			cli := settings.NewServiceSettingsServiceClient(cc)
+			h := newHermeticSettings(t)
+			cli := h.service
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
+
+			// Globals bleed into every service's view: GetForService merges
+			// the global settings over the service-specific store. Seed one
+			// so the merged view is non-empty. (Against the deployed service
+			// this write happened in TestIntegration_SetGlobalSettings, which
+			// ran first; hermetically it is made explicit here.)
+			_, err := h.global.SetGlobalSettings(ctx, &settings.SetGlobalSettingsRequest{
+				Settings: map[string]*structpb.Value{
+					"foo": structpb.NewStringValue("bar"),
+				},
+			})
+			require.NoError(t, err)
 
 			resp, err := cli.GetServiceSettings(ctx, tt.req)
 			if tt.code != codes.OK {
@@ -87,13 +92,8 @@ func TestIntegration_SetServiceSettings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-			require.NoError(t, err)
-			defer func() {
-				_ = cc.Close()
-			}()
-
-			cli := settings.NewServiceSettingsServiceClient(cc)
+			h := newHermeticSettings(t)
+			cli := h.service
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

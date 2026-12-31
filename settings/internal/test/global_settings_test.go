@@ -8,10 +8,7 @@ import (
 	"github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/settings"
 	"github.com/purplepudding/bricks/lib/test"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -34,13 +31,8 @@ func TestIntegration_SetGlobalSettings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-			require.NoError(t, err)
-			defer func() {
-				_ = cc.Close()
-			}()
-
-			cli := settings.NewGlobalSettingsServiceClient(cc)
+			h := newHermeticSettings(t)
+			cli := h.global
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

@@ -10,8 +10,6 @@ import (
 	"github.com/purplepudding/bricks/lib/clients/settingscli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -23,19 +21,14 @@ func TestIntegration_WatchServiceSettings(t *testing.T) {
 	service := "watch-integration"
 	otherService := "watch-integration-other"
 
-	cc, err := grpc.NewClient("localhost:8080", grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	defer func() {
-		_ = cc.Close()
-	}()
-
-	cli := settingsv1.NewServiceSettingsServiceClient(cc)
+	h := newHermeticSettings(t)
+	cli := h.service
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Baseline write so the connect state is non-empty and assertable.
-	_, err = cli.SetServiceSettings(ctx, &settingsv1.SetServiceSettingsRequest{
+	_, err := cli.SetServiceSettings(ctx, &settingsv1.SetServiceSettingsRequest{
 		Service: service,
 		Settings: map[string]*structpb.Value{
 			"baseline": structpb.NewStringValue("v0"),
@@ -106,7 +99,9 @@ func TestIntegration_WatchServiceSettings(t *testing.T) {
 }
 
 func TestIntegration_SettingsClientWatch(t *testing.T) {
-	client, err := settingscli.New(settingscli.Config{Addr: "localhost:8080"})
+	h := newHermeticSettings(t)
+
+	client, err := settingscli.New(settingscli.Config{Addr: h.addr})
 	require.NoError(t, err)
 
 	service := "client-watch-integration"
