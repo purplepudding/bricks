@@ -54,6 +54,25 @@ dev overlay. Data services (`matchmaking`, `persistence`, `settings`) run their 
 - Build/publish is per-service in the GitHub Actions matrix (`auth`, `gateway`, `item`, `matchmaking`, `persistence`,
   `settings`, `monolith`), each built with `ko` for amd64/arm64.
 
+### Seeding the Queue Registry
+
+The matchmaking supervisor serves exactly the queues the settings service's queue registry configures — one match
+worker and one allocation loop per queue — and the registry never synthesizes a queue. An unseeded settings service
+therefore leaves the supervisor running zero queues, so seeding settings before deploying matchmaking is a
+deployment prerequisite, not an optional step.
+
+The `seed-queues` command seeds the `default` queue configured to mirror the pre-change static behavior — a single
+two-seat team, every other knob left to the registry's defaults that mirror today's code constants — so clients that
+send no queue id keep enrolling on the `default` queue and matching exactly as before. The write is idempotent (the
+settings store is merge-only and the seed carries a single key), so re-seeding replaces the same value and
+preserves every other setting.
+
+```sh
+# Seeds the default queue at the settings service's in-cluster address — the address the supervisor
+# reads. Use -addr to seed against a port-forwarded endpoint from a workstation.
+go run ./matchmaking/cmd/seed-queues
+```
+
 ## External Matchmaking
 
 The matchmaking worker can delegate match resolution to an external service: Bricks sends each waiting

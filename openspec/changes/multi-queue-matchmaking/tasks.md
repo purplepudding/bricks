@@ -44,7 +44,7 @@
 ## 8. Config cleanup and seeding
 
 - [x] 8.1 Remove the queue knobs from `matchmaking/config` and `defaults.yaml` (`match_size`, `queue_size`, `worker_concurrency`, `leaver_timeout`, `leaver_patchiness`, `external_addr`, `allocator_addr`, `allocator_concurrency`), keeping infrastructure knobs, and update the config-surface documentation; verify with `go build ./...`, `go fmt ./...`, and the config loading tests
-- [ ] 8.2 Seed the `default` queue configuration into settings for deployment, matching today's behavior (retry caps 3/3, leaver 30s/5s, teams mirroring the current match size); verify with a fresh dev deploy: a client sending no queue id enrolls on the `default` queue and matches exactly as before
+- [x] 8.2 Seed the `default` queue configuration into settings for deployment, matching today's behavior (retry caps 3/3, leaver 30s/5s, teams mirroring the current match size); verify with a fresh dev deploy: a client sending no queue id enrolls on the `default` queue and matches exactly as before
 
 ## 9. Integration and close-out
 
