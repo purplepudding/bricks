@@ -11,25 +11,14 @@ import (
 //go:embed defaults.yaml
 var DefaultCfg []byte
 
+// Config carries only the shared infrastructure knobs — serving, Valkey,
+// NATS, and observability (design D12). Everything queue-shaped — teams, the
+// external matchmaking and allocator endpoints, retry caps, leaver and
+// concurrency knobs — lives in the settings service's queue registry and is
+// applied per queue by the supervisor; environment overrides for the removed
+// knobs no longer apply.
 type Config struct {
 	config.Microservice `koanf:",squash"`
 	Valkey              valkeycli.Config `koanf:"valkey"`
 	NATS                natscli.Config   `koanf:"nats"`
-	QueueSize           int32            `koanf:"queue_size"`
-	MatchSize           int32            `koanf:"match_size"`
-	WorkerConcurrency   int32            `koanf:"worker_concurrency"`
-	LeaverTimeout       string           `koanf:"leaver_timeout"`
-	LeaverPatchiness    string           `koanf:"leaver_patchiness"`
-	// ExternalAddr is the address of the external matchmaking service the
-	// worker submits players to through the decider seam. Empty means the
-	// seam is disabled and only the local strategy runs.
-	ExternalAddr string `koanf:"external_addr"`
-	// AllocatorAddr is the address of the external server allocation service
-	// completed matches are allocated through. Empty means allocation is
-	// disabled: matches publish without a server and the allocator worker
-	// is not started.
-	AllocatorAddr string `koanf:"allocator_addr"`
-	// AllocatorConcurrency bounds the allocation calls the allocator worker
-	// keeps in flight; zero or negative selects the default (1).
-	AllocatorConcurrency int32 `koanf:"allocator_concurrency"`
 }

@@ -23,19 +23,20 @@ Bricks delegates game-server placement to an external service implementing
 | `AllocateServer` | unary | A completed match's identity and seated players go out; the match comes back with its allocated server endpoint. |
 
 The design in one sentence: **full matches queue durably awaiting allocation;
-Bricks' allocator worker dequeues them and asks your service for a server
+the queue's allocation loop dequeues them and asks your service for a server
 endpoint, which it attaches to the match and publishes to every seated
 player.** Match composition is not your concern — players are already seated
 by the time a request arrives (see the
 [external matchmaking contract](external-matchmaking.md) for how matches are
 built).
 
-Enabling the contract is a deployment concern: the Bricks allocator worker
-calls the external service when its `allocator_addr` config is set (an
-internal gRPC address), and publishes completed matches without a server when
-it is empty — in that mode your service is never called. The contract is
-internal-network traffic between Bricks and the allocator, never player-facing,
-so it carries no HTTP annotations.
+Enabling the contract is a deployment concern: a queue turns it on by
+setting `allocator_addr` (an internal gRPC address) in its registry
+configuration, and that queue's allocation loop calls the external service;
+with the field empty the queue publishes completed matches without a server —
+in that mode your service is never called. The contract is internal-network
+traffic between Bricks and the allocator, never player-facing, so it carries
+no HTTP annotations.
 
 A reference implementation lives in the Bricks tree at
 `matchmaking/internal/external/` (`ReferenceAllocator`: a round-robin pool of
@@ -97,8 +98,8 @@ One unary call per match awaiting allocation. The obligations:
 
 ## Failure handling
 
-Bricks' allocator worker retries failed allocations with a bounded budget
-(mirroring its worker retry semantics — default cap 3) and then **dissolves**
+The allocation loop retries failed allocations with a bounded budget
+(the queue's `allocation_retry_cap` — default 3) and then **dissolves**
 the match:
 
 - **Your error or a transport failure**: Bricks retries the allocation for

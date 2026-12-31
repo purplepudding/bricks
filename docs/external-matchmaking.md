@@ -24,9 +24,10 @@ the shared match pool is kept fresh for the service by a one-way stream of
 pool snapshots** — the service decides each player against the pool it last
 saw. The pool is *not* carried on each submission.
 
-Enabling the contract is a deployment concern: the Bricks matchmaking worker
-calls the external service when its `external_addr` config is set (an internal
-gRPC address), and runs its own local strategy when it is empty. The contract
+Enabling the contract is a deployment concern: a queue turns it on by
+setting `external_matchmaking_addr` (an internal gRPC address) in its
+registry configuration, and that queue's worker calls the external service;
+with the field empty the queue runs its own local strategy. The contract
 is internal-network traffic only — never player-facing — so it carries no HTTP
 annotations.
 
