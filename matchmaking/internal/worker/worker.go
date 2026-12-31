@@ -813,12 +813,25 @@ func (w *Worker) poolSnapshot() *externalv1.MatchPool {
 			MatchId: id,
 		}
 		var total int32
+		occupied := make(map[string]int32, len(w.cfg.Teams))
 		for _, seat := range seats {
 			total += int32(len(seat.Players))
+			occupied[seat.Label] += int32(len(seat.Players))
 			info.Players = append(info.Players, playerInfoList(seat.Players)...)
 		}
-		// party_count is the match-wide figure; per-team occupancy lands
-		// with the decider extension (task 6.3).
+		// party_count is the match-wide figure; per-team occupancy tells
+		// the external service which teams the match has and which still
+		// have room: one entry per configured team, in the queue's team
+		// order — a team with no seats yet is listed with seated zero, so
+		// a service can see it has room and fill it. A queue without a
+		// team configuration seats no teams and carries no occupancy.
+		for _, team := range w.cfg.Teams {
+			info.Teams = append(info.Teams, &externalv1.TeamOccupancy{
+				Label:  team.Label,
+				Size:   team.Size,
+				Seated: occupied[team.Label],
+			})
+		}
 		info.PartyCount = total
 		pool.Matches = append(pool.Matches, info)
 	}

@@ -76,7 +76,9 @@ func (d *LocalStubDecider) Decide(_ context.Context, player core.Player, _ *exte
 }
 
 // playerInfo converts a core.Player into the external contract's read-only
-// PlayerInfo payload. Player state is Bricks-internal and is not sent.
+// PlayerInfo payload. Player state is Bricks-internal and is not sent; the
+// opaque enrollment blob is (PlayerInfo.external_data): read-only passthrough
+// for the external service's own use (design D9).
 func playerInfo(p core.Player) *externalv1.PlayerInfo {
 	return &externalv1.PlayerInfo{
 		Id:             p.ID,
@@ -84,6 +86,7 @@ func playerInfo(p core.Player) *externalv1.PlayerInfo {
 		LatencyMs:      int32(p.Latency),
 		Region:         p.Region,
 		QueuedAtUnixMs: p.CreatedAt.UnixMilli(),
+		ExternalData:   p.ExternalData,
 	}
 }
 

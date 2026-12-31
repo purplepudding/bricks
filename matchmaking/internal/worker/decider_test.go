@@ -10,6 +10,7 @@ import (
 
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -30,19 +31,40 @@ type syncPoolStub struct {
 	// pushed receives the version of every pool snapshot the stream handler
 	// applies, in order. Buffered so a push never blocks the server.
 	pushed chan uint64
+
+	// lastPool receives the full pool snapshot of every push, in order, so
+	// tests can assert the snapshot's payload (occupancy, seated players).
+	lastPool chan *externalv1.MatchPool
+
+	// submitted receives every SubmitPlayerRequest, in order, so tests can
+	// assert the submission's payload (the enrollment blob).
+	submitted chan *externalv1.SubmitPlayerRequest
+
+	// label, when non-empty, is the team label every submission's proposal
+	// seats the player on: a team queue's guardrail rejects unlabelled
+	// placements, so team-queue tests seat the fake service's players on a
+	// configured team.
+	label string
 }
 
 func newSyncPoolStub() *syncPoolStub {
-	return &syncPoolStub{pushed: make(chan uint64, 8)}
+	return &syncPoolStub{
+		pushed:    make(chan uint64, 8),
+		lastPool:  make(chan *externalv1.MatchPool, 8),
+		submitted: make(chan *externalv1.SubmitPlayerRequest, 8),
+	}
 }
 
 // SubmitPlayer answers with a proposal seating the submitted player in a
-// fixed match id.
+// fixed match id, on the stub's configured team label when one is set.
 func (s *syncPoolStub) SubmitPlayer(_ context.Context, req *externalv1.SubmitPlayerRequest) (*externalv1.SubmitPlayerResponse, error) {
+	s.submitted <- req
+	placement := &externalv1.PlayerPlacement{PlayerId: req.GetPlayer().GetId()}
+	placement.TeamLabel = s.label
 	return &externalv1.SubmitPlayerResponse{
 		Update: &externalv1.ProposedMatchUpdate{
 			MatchId:    "stub-match",
-			Placements: []*externalv1.PlayerPlacement{{PlayerId: req.GetPlayer().GetId()}},
+			Placements: []*externalv1.PlayerPlacement{placement},
 		},
 	}, nil
 }
@@ -57,6 +79,7 @@ func (s *syncPoolStub) SyncPool(stream grpc.ClientStreamingServer[externalv1.Syn
 			}
 			return err
 		}
+		s.lastPool <- req.GetPool()
 		s.pushed <- req.GetPool().GetVersion()
 	}
 }
@@ -170,6 +193,174 @@ func TestExternalDecider_PoolPushOnVersionAdvance(t *testing.T) {
 		assert.Equal(t, uint64(3), v, "version advance pushes; equal version does not re-push")
 	case <-time.After(2 * time.Second):
 		t.Fatal("pool version 3 was not pushed on the sync stream")
+	}
+}
+
+// TestExternalDecider_SubmitPlayerCarriesExternalData verifies the enrollment
+// blob rides SubmitPlayer: the player's opaque external data arrives on the
+// external service's submission request, untouched (design D9 — the blob is
+// read-only passthrough for the external service's own use).
+func TestExternalDecider_SubmitPlayerCarriesExternalData(t *testing.T) {
+	stub := newSyncPoolStub()
+	conn := serveSyncStub(t, stub)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	decider, err := NewDeciderFromConn(ctx, conn)
+	require.NoError(t, err)
+
+	blob := []byte(`{"tier":"gold"}`)
+	player := core.Player{
+		ID:           "p1",
+		Address:      "10.0.0.1:0",
+		Latency:      20,
+		Region:       "test",
+		CreatedAt:    time.Now(),
+		ExternalData: blob,
+	}
+
+	_, err = decider.Decide(ctx, player, &externalv1.MatchPool{})
+	require.NoError(t, err)
+
+	select {
+	case req := <-stub.submitted:
+		assert.Equal(t, blob, req.GetPlayer().GetExternalData(),
+			"the enrollment blob must ride the submission untouched")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the submission never arrived at the external service")
+	}
+}
+
+// TestExternalDecider_PoolSnapshotCarriesTeamOccupancy verifies the synced
+// pool carries per-team occupancy (design D8): after a player is seated on a
+// team queue, the next decision pushes the updated pool, and the snapshot's
+// match lists one TeamOccupancy per configured team — the seated team with
+// its seated count, and the empty team with seated zero so the external
+// service can see it has room and fill it.
+func TestExternalDecider_PoolSnapshotCarriesTeamOccupancy(t *testing.T) {
+	teams := []registry.Team{{Label: "red", Size: 2}, {Label: "blue", Size: 2}}
+
+	stub := newSyncPoolStub()
+	stub.label = "red" // the fake service seats every player on red
+	conn := serveSyncStub(t, stub)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := &fakeBus{
+		players:   make(chan core.Player, 2),
+		published: make(chan core.Match, 2),
+	}
+	decider, err := NewDeciderFromConn(ctx, conn)
+	require.NoError(t, err)
+	w := NewWorker(bus, decider, WorkerConfig{Teams: teams, QueueID: "occ", Concurrency: 1})
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	// p1 seats on red: the match opens with red 1/2 and blue 0/2 — not
+	// complete (blue is empty), so it stays in the pool for filling.
+	bus.players <- core.Player{ID: "p1", State: core.PlayerWaiting, CreatedAt: time.Now()}
+
+	// Gate on p1's acceptance landing: the pool version advances on
+	// acceptance (refreshPool), so once it has, p2's decision — dequeued
+	// after this gate — snapshots the seated match and its occupancy.
+	require.Eventually(t, func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.poolVersion >= 1
+	}, 2*time.Second, 10*time.Millisecond, "p1's acceptance never landed")
+
+	bus.players <- core.Player{ID: "p2", State: core.PlayerWaiting, CreatedAt: time.Now()}
+
+	select {
+	case pool := <-stub.lastPool:
+		require.Len(t, pool.GetMatches(), 1, "the open match is the only pool entry")
+		match := pool.GetMatches()[0]
+		assert.Equal(t, "stub-match", match.GetMatchId())
+		require.Len(t, match.GetTeams(), 2, "one occupancy entry per configured team")
+		assert.Equal(t, "red", match.GetTeams()[0].GetLabel())
+		assert.Equal(t, int32(2), match.GetTeams()[0].GetSize())
+		assert.Equal(t, int32(1), match.GetTeams()[0].GetSeated(),
+			"p1 is seated on red")
+		assert.Equal(t, "blue", match.GetTeams()[1].GetLabel())
+		assert.Equal(t, int32(2), match.GetTeams()[1].GetSize())
+		assert.Equal(t, int32(0), match.GetTeams()[1].GetSeated(),
+			"the empty team is listed with seated zero: it has room")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the updated pool with occupancy was never pushed")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not shut down after context cancellation")
+	}
+}
+
+// TestExternalDecider_StreamsArePerQueue verifies each queue's decider runs
+// against the queue's own endpoint: two queues, two external services — every
+// submission and every pool push stays on its queue's stream, and neither
+// service ever sees the other queue's traffic.
+func TestExternalDecider_StreamsArePerQueue(t *testing.T) {
+	stubA := newSyncPoolStub()
+	stubB := newSyncPoolStub()
+	connA := serveSyncStub(t, stubA)
+	connB := serveSyncStub(t, stubB)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	deciderA, err := NewDeciderFromConn(ctx, connA)
+	require.NoError(t, err)
+	deciderB, err := NewDeciderFromConn(ctx, connB)
+	require.NoError(t, err)
+
+	// Queue A's decision: the version-1 pool pushes on A's stream and the
+	// player is submitted to A's service — never to B's.
+	_, err = deciderA.Decide(ctx, core.Player{ID: "pa", CreatedAt: time.Now()}, &externalv1.MatchPool{Version: 1})
+	require.NoError(t, err)
+	select {
+	case req := <-stubA.submitted:
+		assert.Equal(t, "pa", req.GetPlayer().GetId())
+	case <-time.After(2 * time.Second):
+		t.Fatal("queue A's submission never arrived at its service")
+	}
+	select {
+	case v := <-stubA.pushed:
+		assert.Equal(t, uint64(1), v, "queue A's pool pushed on its own stream")
+	case <-time.After(2 * time.Second):
+		t.Fatal("queue A's pool was never pushed")
+	}
+
+	// Queue B's decision flows to B's service only.
+	_, err = deciderB.Decide(ctx, core.Player{ID: "pb", CreatedAt: time.Now()}, &externalv1.MatchPool{Version: 1})
+	require.NoError(t, err)
+	select {
+	case req := <-stubB.submitted:
+		assert.Equal(t, "pb", req.GetPlayer().GetId())
+	case <-time.After(2 * time.Second):
+		t.Fatal("queue B's submission never arrived at its service")
+	}
+	select {
+	case v := <-stubB.pushed:
+		assert.Equal(t, uint64(1), v, "queue B's pool pushed on its own stream")
+	case <-time.After(2 * time.Second):
+		t.Fatal("queue B's pool was never pushed")
+	}
+
+	// Isolation: every channel carried exactly its queue's traffic — no
+	// submission or push leaked onto either service's stream.
+	select {
+	case extra := <-stubA.submitted:
+		t.Fatalf("an unexpected submission leaked onto queue A's stream: %v", extra)
+	case extra := <-stubB.submitted:
+		t.Fatalf("an unexpected submission leaked onto queue B's stream: %v", extra)
+	case extra := <-stubA.pushed:
+		t.Fatalf("an unexpected push leaked onto queue A's stream: version %d", extra)
+	case extra := <-stubB.pushed:
+		t.Fatalf("an unexpected push leaked onto queue B's stream: version %d", extra)
+	case <-time.After(100 * time.Millisecond):
+		// isolation holds
 	}
 }
 
