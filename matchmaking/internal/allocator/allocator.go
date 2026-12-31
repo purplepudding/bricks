@@ -145,7 +145,10 @@ func (a *externalAllocator) AllocateServer(ctx context.Context, match core.Match
 }
 
 // playerInfo converts a core.Player into the external contract's read-only
-// PlayerInfo payload. Player state is Bricks-internal and is not sent.
+// PlayerInfo payload. Player state is Bricks-internal and is not sent; the
+// opaque enrollment blob is (PlayerInfo.external_data): it rides seated
+// players here untouched so allocators can use whatever the player's client
+// supplied at enrollment (design D9).
 func playerInfo(p core.Player) *externalv1.PlayerInfo {
 	return &externalv1.PlayerInfo{
 		Id:             p.ID,
@@ -153,6 +156,7 @@ func playerInfo(p core.Player) *externalv1.PlayerInfo {
 		LatencyMs:      int32(p.Latency),
 		Region:         p.Region,
 		QueuedAtUnixMs: p.CreatedAt.UnixMilli(),
+		ExternalData:   p.ExternalData,
 	}
 }
 

@@ -13,10 +13,9 @@ import (
 )
 
 // defaultAllocationRetries is the cap on retries after a failed allocation
-// call, mirroring the matchmaking worker's retry-cap semantics (constant
-// default; a config knob can land later if needed). The initial call is not
-// a retry: a match gets the initial call plus up to defaultAllocationRetries
-// retries before it dissolves.
+// call when the worker's config leaves RetryCap unset — the historical
+// constant cap. The initial call is not a retry: a match gets the initial
+// call plus up to defaultAllocationRetries retries before it dissolves.
 const defaultAllocationRetries = 3
 
 // allocationRetryBackoff is how long the worker waits before retrying a
@@ -36,6 +35,12 @@ type AllocatorWorkerConfig struct {
 	// that queue's player queue (design D7). The supervisor constructs one
 	// allocator worker per registry queue.
 	QueueID string
+	// RetryCap bounds the allocation retries after the initial call, per
+	// the queue's allocation retry configuration (design D11): a failed
+	// allocation is retried up to RetryCap times before the match dissolves.
+	// Zero or negative selects the default (defaultAllocationRetries), so
+	// an unset config keeps the historical cap.
+	RetryCap int32
 }
 
 // AllocatorWorker implements the allocation loop: dequeue a completed match
@@ -143,9 +148,10 @@ func (w *AllocatorWorker) Run(ctx context.Context) error {
 
 // allocate resolves the allocation for one dequeued match: the allocator is
 // called, and a successful call attaches the returned server and publishes
-// the match to every seated player. A failed call is retried up to the retry
-// cap; on exhaustion the match dissolves (design D7).
+// the match to every seated player. A failed call is retried up to the
+// queue's retry cap; on exhaustion the match dissolves (design D7).
 func (w *AllocatorWorker) allocate(ctx context.Context, match core.Match) {
+	retryCap := w.retryCap()
 	for attempt := 0; ; attempt++ {
 		server, err := w.allocator.AllocateServer(ctx, match)
 		if err == nil {
@@ -162,7 +168,7 @@ func (w *AllocatorWorker) allocate(ctx context.Context, match core.Match) {
 		slog.Warn("server allocation failed",
 			"match", match.MatchId, "attempt", attempt+1, "err", err)
 
-		if attempt >= defaultAllocationRetries {
+		if attempt >= int(retryCap) {
 			// Retry cap exhausted: the match dissolves — it is not published
 			// and receives no server. Every seated player returns to
 			// matchmaking with a fresh wait budget and is informed of the
@@ -220,6 +226,16 @@ func (w *AllocatorWorker) dissolve(ctx context.Context, match core.Match) {
 	}
 
 	w.metrics.dissolved.Add(ctx, 1)
+}
+
+// retryCap returns the retry budget for allocation calls: the queue's
+// configured cap when set, the default cap otherwise (an unset config keeps
+// the historical cap).
+func (w *AllocatorWorker) retryCap() int32 {
+	if w.cfg.RetryCap > 0 {
+		return w.cfg.RetryCap
+	}
+	return defaultAllocationRetries
 }
 
 // finishAllocation releases a match's in-flight claim and decrements the

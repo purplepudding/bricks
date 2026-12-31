@@ -3,6 +3,7 @@ package allocator
 import (
 	"context"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +87,71 @@ func TestExternalAllocator_AllocateServerOverBufconn(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, server.Name, again.Name)
 	assert.Equal(t, server.Address, again.Address)
+}
+
+// recordingAllocator is a test double for the external allocator service
+// that records every allocation request it receives and answers each with a
+// fixed server: tests assert the request's payload (the seated players'
+// enrollment blobs) without the reference allocator's pool behavior.
+type recordingAllocator struct {
+	allocatorv1.UnimplementedServerAllocatorServiceServer
+
+	mu       sync.Mutex
+	requests []*allocatorv1.AllocateServerRequest
+}
+
+func (a *recordingAllocator) AllocateServer(_ context.Context, req *allocatorv1.AllocateServerRequest) (*allocatorv1.AllocateServerResponse, error) {
+	a.mu.Lock()
+	a.requests = append(a.requests, req)
+	a.mu.Unlock()
+	return &allocatorv1.AllocateServerResponse{
+		MatchId: req.GetMatchId(),
+		Server:  &allocatorv1.Server{Name: "server-a", Address: "10.0.0.1:7777"},
+	}, nil
+}
+
+func (a *recordingAllocator) RecordedRequests() []*allocatorv1.AllocateServerRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]*allocatorv1.AllocateServerRequest(nil), a.requests...)
+}
+
+// TestExternalAllocator_SeatedPlayersCarryExternalData verifies the
+// enrollment blob rides the allocation request: each seated player's
+// PlayerInfo carries the opaque external data supplied at enrollment,
+// untouched (design D9 — allocators use whatever the player's client
+// supplied).
+func TestExternalAllocator_SeatedPlayersCarryExternalData(t *testing.T) {
+	srv := grpc.NewServer()
+	rec := &recordingAllocator{}
+	allocatorv1.RegisterServerAllocatorServiceServer(srv, rec)
+
+	allocator := NewAllocatorFromConn(newBufconnConn(t, srv))
+	ctx := testContext(t)
+
+	gold := []byte(`{"tier":"gold"}`)
+	silver := []byte(`{"tier":"silver"}`)
+	match := core.Match{
+		MatchId: "match-blob",
+		Teams: []core.TeamSeats{{Players: []core.Player{
+			{ID: "p1", Address: "10.1.1.1:0", ExternalData: gold},
+			{ID: "p2", ExternalData: silver},
+		}}},
+	}
+
+	server, err := allocator.AllocateServer(ctx, match)
+	require.NoError(t, err)
+	assert.Equal(t, "server-a", server.Name)
+
+	requests := rec.RecordedRequests()
+	require.Len(t, requests, 1, "exactly one allocation request was issued")
+	req := requests[0]
+	assert.Equal(t, "match-blob", req.GetMatchId())
+	require.Len(t, req.GetPlayers(), 2)
+	assert.Equal(t, gold, req.GetPlayers()[0].GetExternalData(),
+		"p1's enrollment blob rides the request untouched")
+	assert.Equal(t, silver, req.GetPlayers()[1].GetExternalData(),
+		"p2's enrollment blob rides the request untouched")
 }
 
 // TestExternalAllocator_EmptyPoolErrors verifies an allocator with no

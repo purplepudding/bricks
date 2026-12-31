@@ -319,8 +319,9 @@ func TestAllocatorWorker_NoDuplicateInFlightCalls(t *testing.T) {
 }
 
 // TestAllocatorWorker_RetryThenSuccess verifies the bounded retry path:
-// transient allocator failures are retried (up to the cap) and the match
-// publishes once an attempt succeeds — the retry budget is not exhausted.
+// transient allocator failures are retried (up to the configured cap) and
+// the match publishes once an attempt succeeds — the retry budget is not
+// exhausted.
 func TestAllocatorWorker_RetryThenSuccess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -332,9 +333,9 @@ func TestAllocatorWorker_RetryThenSuccess(t *testing.T) {
 		dissolved:   make(chan core.Match, 4),
 	}
 
-	// Two transient failures, then success: within the retry cap.
+	// Two transient failures, then success: within the configured retry cap.
 	alloc := &flakyAllocator{remaining: 2}
-	w := NewAllocatorWorker(bus, alloc, AllocatorWorkerConfig{Concurrency: 1})
+	w := NewAllocatorWorker(bus, alloc, AllocatorWorkerConfig{Concurrency: 1, RetryCap: 2})
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
 
@@ -360,11 +361,12 @@ func TestAllocatorWorker_RetryThenSuccess(t *testing.T) {
 }
 
 // TestAllocatorWorker_RetryExhaustionDissolves verifies the dissolution path
-// (design D7): when the retry cap is exhausted the match dissolves — it is
-// not published and receives no server — every seated player is re-enqueued
-// with a fresh wait budget (leaver cleanup is CreatedAt-based, so the stale
-// timestamp would evict them), and a dissolution event is emitted per player
-// via the bus.
+// (design D7): when the configured retry cap is exhausted the match dissolves
+// — it is not published and receives no server — every seated player is
+// re-enqueued with a fresh wait budget (leaver cleanup is CreatedAt-based, so
+// the stale timestamp would evict them), and a dissolution event is emitted
+// per player via the bus. The cap is the worker's configured one, not a code
+// constant: a cap of 2 bounds the calls to the initial call plus two retries.
 func TestAllocatorWorker_RetryExhaustionDissolves(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -378,7 +380,7 @@ func TestAllocatorWorker_RetryExhaustionDissolves(t *testing.T) {
 
 	// The allocator never answers: every attempt fails.
 	alloc := &failingAllocator{}
-	w := NewAllocatorWorker(bus, alloc, AllocatorWorkerConfig{Concurrency: 1})
+	w := NewAllocatorWorker(bus, alloc, AllocatorWorkerConfig{Concurrency: 1, RetryCap: 2})
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
 
@@ -425,13 +427,13 @@ func TestAllocatorWorker_RetryExhaustionDissolves(t *testing.T) {
 			"dissolution re-enqueue must preserve the player's external data")
 	}
 
-	// The retry cap was honored: the initial call plus the bounded retries,
-	// then dissolution — no calls after the cap.
+	// The configured retry cap was honored: the initial call plus the two
+	// retries, then dissolution — no calls after the cap.
 	require.Eventually(t, func() bool {
-		return alloc.CallCount() == defaultAllocationRetries+1
+		return alloc.CallCount() == 3 // configured RetryCap of 2, plus the initial call
 	}, 2*time.Second, 10*time.Millisecond)
 	time.Sleep(150 * time.Millisecond) // give any post-cap call a chance to (not) happen
-	assert.Equal(t, defaultAllocationRetries+1, alloc.CallCount())
+	assert.Equal(t, 3, alloc.CallCount())
 
 	cancel()
 	<-done
