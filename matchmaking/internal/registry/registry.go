@@ -354,6 +354,12 @@ func (l *Live) Current() *Registry {
 	return l.current
 }
 
+// Has reports whether a queue id is configured in the currently applied
+// registry.
+func (l *Live) Has(queueID string) bool {
+	return l.Current().Has(queueID)
+}
+
 // requiredString reads a required non-empty string field.
 func requiredString(object *structpb.Struct, key string) (string, error) {
 	value, ok := object.Fields[key]

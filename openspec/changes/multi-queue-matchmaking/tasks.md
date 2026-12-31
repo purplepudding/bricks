@@ -25,7 +25,7 @@
 
 ## 5. Enrollment path
 
-- [ ] 5.1 Update the `RequestMatch` handler: validate the queue id against the live registry (empty → `default` queue, unknown → `INVALID_ARGUMENT`), enforce the 64 KiB external-data cap (`INVALID_ARGUMENT`), and enqueue with queue scoping and blob; verify with unit tests for the validation matrix and an integration test enrolling on a named queue with the record landing on that queue's subject
+- [x] 5.1 Update the `RequestMatch` handler: validate the queue id against the live registry (empty → `default` queue, unknown → `INVALID_ARGUMENT`), enforce the 64 KiB external-data cap (`INVALID_ARGUMENT`), and enqueue with queue scoping and blob; verify with unit tests for the validation matrix and an integration test enrolling on a named queue with the record landing on that queue's subject
 
 ## 6. Worker: teams, queue knobs, blob, metrics
 

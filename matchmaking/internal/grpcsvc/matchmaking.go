@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	matchmakingv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"go.opentelemetry.io/otel/attribute"
 	otcodes "go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -16,9 +17,20 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// maxExternalDataSize caps the opaque enrollment blob a player may present:
+// enrollment above the cap is rejected with INVALID_ARGUMENT (design D9).
+const maxExternalDataSize = 64 * 1024
+
 // Matchmaker interface for matchmaking logic
 type Matchmaker interface {
-	RequestMatch(ctx context.Context, queueID string, playerID string) (<-chan []core.Player, error)
+	RequestMatch(ctx context.Context, queueID string, playerID string, externalData []byte) (<-chan []core.Player, error)
+}
+
+// QueueRegistry is the slice of the queue registry the enrollment path needs:
+// whether a queue is configured. The live registry (*registry.Live) satisfies
+// it.
+type QueueRegistry interface {
+	Has(queueID string) bool
 }
 
 // MatchmakingService holds matchmaking service logic
@@ -26,13 +38,15 @@ type MatchmakingService struct {
 	matchmakingv1.UnimplementedMatchmakingServiceServer
 	matchmaker Matchmaker // Matchmaker interface implementation
 	bus        core.MatchmakingBus
+	registry   QueueRegistry // Live queue registry, consulted at enrollment
 }
 
 // NewMatchmakingService creates a new instance of MatchmakingService with provided matchmaker
-func NewMatchmakingService(m Matchmaker, bus core.MatchmakingBus) *MatchmakingService {
+func NewMatchmakingService(m Matchmaker, bus core.MatchmakingBus, registry QueueRegistry) *MatchmakingService {
 	return &MatchmakingService{
 		matchmaker: m,
 		bus:        bus,
+		registry:   registry,
 	}
 }
 
@@ -62,11 +76,25 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 		attribute.String("player.id", playerID),
 	)
 
-	// Call the matchmaker interface to persist and enqueue the player.
-	// TODO(multi-queue): the queue id arrives on RequestMatchRequest and is
-	// validated against the live registry (empty → default queue); until the
-	// proto lands, enroll on the empty id placeholder.
-	resChan, err := s.matchmaker.RequestMatch(ctx, "", playerID)
+	// Resolve the enrollment queue: an empty identifier enrolls on the
+	// default queue (design D10); a non-empty identifier must be configured
+	// in the live registry or the enrollment is rejected.
+	queueID := req.GetQueueId()
+	if queueID == "" {
+		queueID = registry.DefaultQueueID
+	} else if !s.registry.Has(queueID) {
+		return s.reportError(span, status.Errorf(codes.InvalidArgument, "unknown queue_id %q", queueID))
+	}
+
+	// The opaque enrollment blob is capped at enrollment (design D9): above
+	// the cap the enrollment is rejected rather than queued oversized.
+	if externalData := req.GetExternalData(); len(externalData) > maxExternalDataSize {
+		return s.reportError(span, status.Errorf(codes.InvalidArgument, "external_data exceeds the %d byte cap", maxExternalDataSize))
+	}
+
+	// Call the matchmaker interface to persist and enqueue the player on the
+	// resolved queue, carrying the blob on the queue record.
+	resChan, err := s.matchmaker.RequestMatch(ctx, queueID, playerID, req.GetExternalData())
 	if err != nil {
 		return s.reportError(span, err)
 	}
@@ -92,11 +120,9 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 	for {
 		select {
 		case <-ctx.Done():
-			// Stream closed (client disconnect) - clean up leaver.
-			// TODO(multi-queue): remove from the player's queue once the
-			// enrollment path carries the queue id (the queue-scoped bus
-			// cannot clean up without it).
-			_ = s.bus.RemovePlayer(ctx, "", playerID)
+			// Stream closed (client disconnect) - clean up leaver from the
+			// queue the player enrolled on.
+			_ = s.bus.RemovePlayer(ctx, queueID, playerID)
 			return s.reportError(span, ctx.Err())
 		case event := <-matchChan:
 			if event.Dissolved {

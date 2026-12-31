@@ -30,16 +30,17 @@ func NewMatchmaker(store PlayerStore, bus MatchmakingBus) *Matchmaker {
 
 // RequestMatch makes the player available for matchmaking by enqueueing them onto
 // the given queue's matchmaking queue. The queue record (identity, queue id,
-// state waiting, enqueue time) is the player's persisted state; no separate
-// store write is needed. TODO(multi-queue): the enrollment blob rides the
-// record once the wire carries it (external_data is set at enrollment, design
-// D9).
-func (m *Matchmaker) RequestMatch(ctx context.Context, queueID string, playerID string) (<-chan []Player, error) {
+// state waiting, enqueue time) and the opaque enrollment blob are the player's
+// persisted state; no separate store write is needed. The blob rides the
+// record untouched through dissolution re-enqueues and is handed to the
+// queue's external matchmaking and allocation services (design D9).
+func (m *Matchmaker) RequestMatch(ctx context.Context, queueID string, playerID string, externalData []byte) (<-chan []Player, error) {
 	player := Player{
-		ID:        playerID,
-		QueueID:   queueID,
-		State:     PlayerWaiting,
-		CreatedAt: time.Now(),
+		ID:           playerID,
+		QueueID:      queueID,
+		State:        PlayerWaiting,
+		CreatedAt:    time.Now(),
+		ExternalData: externalData,
 	}
 
 	err := m.bus.EnqueuePlayer(ctx, queueID, player)
