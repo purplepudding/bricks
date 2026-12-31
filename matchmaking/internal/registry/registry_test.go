@@ -355,6 +355,61 @@ func TestLive_LastGoodRetained(t *testing.T) {
 	assert.Equal(t, 0, live.Current().Len())
 }
 
+// TestLive_ChangedSignalsOnApply verifies the update signal a registry
+// watcher (the supervisor) converges on: every successful application signals
+// the channel, an application that fails validation does not, and the signal
+// coalesces — a pending signal guarantees a reconcile that reads the full
+// current registry anyway.
+func TestLive_ChangedSignalsOnApply(t *testing.T) {
+	live := NewLive()
+	changes := live.Changed()
+
+	// No signal before any application.
+	select {
+	case <-changes:
+		t.Fatal("changed signaled before any application")
+	default:
+	}
+
+	// A valid application signals.
+	require.NoError(t, live.Apply(snapshot(t, defaultQueue("alpha"))))
+	select {
+	case <-changes:
+	default:
+		t.Fatal("changed not signaled after a valid application")
+	}
+
+	// The signal coalesces: an application arriving while a signal is pending
+	// never blocks, and the pending signal drains as one — a reconcile reads
+	// the full current registry regardless of how many applications landed.
+	require.NoError(t, live.Apply(snapshot(t, defaultQueue("beta"))))
+	require.NoError(t, live.Apply(snapshot(t, defaultQueue("gamma"))))
+	select {
+	case <-changes:
+	default:
+		t.Fatal("changed not signaled after the pending applications")
+	}
+	select {
+	case <-changes:
+		t.Fatal("coalesced signals did not collapse into one")
+	default:
+	}
+	assert.Equal(t, []string{"gamma"}, queueIDs(live.Current()))
+
+	// An invalid application is rejected: no signal, last-good retained.
+	err := live.Apply(snapshot(t, map[string]any{
+		FieldQueueID: "broken",
+		FieldTeams:   []any{map[string]any{FieldTeamLabel: "red", FieldTeamSize: float64(0)}},
+	}))
+	require.Error(t, err)
+	select {
+	case <-changes:
+		t.Fatal("changed signaled for a rejected application")
+	default:
+	}
+	assert.Equal(t, []string{"gamma"}, queueIDs(live.Current()))
+}
+
 func TestNewRegistry_InvalidIDs(t *testing.T) {
 	_, err := NewRegistry([]Queue{{QueueID: ""}})
 	require.Error(t, err)

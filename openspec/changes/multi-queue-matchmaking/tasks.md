@@ -37,7 +37,7 @@
 
 ## 7. Supervisor and retirement
 
-- [ ] 7.1 Implement the supervisor: reconcile one worker and one allocation loop per registry queue (start added, stop removed); rewire `matchmaking-worker`'s main as the supervisor entrypoint (settings watch wiring, observability, bus); verify with an integration test: adding a queue to the registry starts a consumer for it, removing it stops that consumer
+- [x] 7.1 Implement the supervisor: reconcile one worker and one allocation loop per registry queue (start added, stop removed); rewire `matchmaking-worker`'s main as the supervisor entrypoint (settings watch wiring, observability, bus); verify with an integration test: adding a queue to the registry starts a consumer for it, removing it stops that consumer
 - [ ] 7.2 Implement queue retirement: reject enrollment for the removed queue, deliver `MatchDissolved` to waiting players and remove them, drain the worker and allocation loop, while matches in progress continue to completion and publish; verify with an integration test: retiring a queue mid-wait signals waiters, rejects new enrollment, and an in-progress match still publishes
 - [ ] 7.3 Retire the `allocator-worker` binary and its k8s deployment; verify with `mage dev matchmaking`: the supervisor runs against seeded settings and allocation flows through the per-queue loop with no allocator-worker deployment present
 

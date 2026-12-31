@@ -319,6 +319,14 @@ func parseTeams(object *structpb.Struct) ([]Team, error) {
 type Live struct {
 	mu      sync.RWMutex
 	current *Registry
+	// changed signals registry updates: a coalescing channel (buffer 1) that
+	// receives a value after every successful Apply, so a watcher — the
+	// supervisor, reconciling workers against the registry (design D5) —
+	// converges on the newest state without polling. A signal already pending
+	// means a reconcile is due and will read the full current registry anyway
+	// (every settings event carries the full state, design D2), so coalescing
+	// loses nothing.
+	changed chan struct{}
 }
 
 // NewLive returns a Live holding an empty registry.
@@ -329,7 +337,15 @@ func NewLive() *Live {
 	if err != nil {
 		panic("registry: empty registry rejected: " + err.Error())
 	}
-	return &Live{current: current}
+	return &Live{current: current, changed: make(chan struct{}, 1)}
+}
+
+// Changed returns the registry-update signal channel: it receives a value
+// (coalesced) after every successful Apply, so a watcher converges on the
+// newest registry. The channel is never closed: Live lives for the process's
+// lifetime and watchers exit on their own contexts.
+func (l *Live) Changed() <-chan struct{} {
+	return l.changed
 }
 
 // Apply parses and validates the `queues` key of a settings snapshot and
@@ -344,6 +360,12 @@ func (l *Live) Apply(settings map[string]*structpb.Value) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.current = next
+	// Signal watchers: non-blocking and coalescing — a pending signal already
+	// guarantees a reconcile that reads the full current registry.
+	select {
+	case l.changed <- struct{}{}:
+	default:
+	}
 	return nil
 }
 
