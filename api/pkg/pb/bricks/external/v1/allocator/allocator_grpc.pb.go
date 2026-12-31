@@ -14,8 +14,11 @@
 //     never player-facing, so it carries no google.api.http annotations.
 //   - Player information is read-only input, reusing PlayerInfo from the
 //     external matchmaking contract (identity, address, latency, region,
-//     enqueue time); implementations MUST NOT expect to modify Bricks state
-//     through these fields.
+//     enqueue time, and the opaque enrollment blob); implementations MUST
+//     NOT expect to modify Bricks state through these fields. The enrollment
+//     blob is passthrough: Bricks never interprets it, and it rides seated
+//     players here untouched so allocators can use whatever the player's
+//     client supplied at enrollment.
 //   - Idempotency obligation: matches are delivered from Bricks' durable
 //     allocation queue at least once, so the match identity is the
 //     allocation key and implementations SHALL allocate at most one server

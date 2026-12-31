@@ -14,8 +14,11 @@
 //     never player-facing, so it carries no google.api.http annotations.
 //   - Player information is read-only input, reusing PlayerInfo from the
 //     external matchmaking contract (identity, address, latency, region,
-//     enqueue time); implementations MUST NOT expect to modify Bricks state
-//     through these fields.
+//     enqueue time, and the opaque enrollment blob); implementations MUST
+//     NOT expect to modify Bricks state through these fields. The enrollment
+//     blob is passthrough: Bricks never interprets it, and it rides seated
+//     players here untouched so allocators can use whatever the player's
+//     client supplied at enrollment.
 //   - Idempotency obligation: matches are delivered from Bricks' durable
 //     allocation queue at least once, so the match identity is the
 //     allocation key and implementations SHALL allocate at most one server
@@ -113,7 +116,9 @@ type AllocateServerRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Identity of the match awaiting allocation; the idempotency key.
 	MatchId string `protobuf:"bytes,1,opt,name=match_id,json=matchId,proto3" json:"match_id,omitempty"`
-	// Players seated in the match; read-only input.
+	// Players seated in the match; read-only input. Each PlayerInfo carries
+	// the player's opaque enrollment blob (external_data), passed through
+	// untouched from enrollment.
 	Players       []*matchmaking.PlayerInfo `protobuf:"bytes,2,rep,name=players,proto3" json:"players,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
