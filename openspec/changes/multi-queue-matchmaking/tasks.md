@@ -9,7 +9,7 @@
 ## 2. Queue registry
 
 - [x] 2.1 Implement the typed queue registry model and validation — `queue_id`, teams (`label`/`size`), external matchmaking and allocator addresses, player and allocation retry caps, leaver timeout/patchiness, worker/allocator concurrency — with last-good application on invalid updates; verify with unit tests: a valid registry parses, and invalid ones (duplicate/empty team labels, non-positive sizes, missing `queue_id`) are rejected while the last-good registry is retained
-- [ ] 2.2 Wire the registry source: initial `Get` at boot plus watch application with backoff retry when settings is unreachable; verify with unit tests against a fake settings client: initial load, update application, and retry on transient failure
+- [x] 2.2 Wire the registry source: initial `Get` at boot plus watch application with backoff retry when settings is unreachable; verify with unit tests against a fake settings client: initial load, update application, and retry on transient failure
 
 ## 3. Queue-scoped bus and player record
 
