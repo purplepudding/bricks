@@ -65,17 +65,18 @@ in [docs/external-matchmaking.md](external-matchmaking.md).
 
 ## External Server Allocation
 
-Match completion is two-stage: a match publishes only once its game server is known. When an allocator
-address is configured, the matchmaking worker enqueues completed matches onto a durable allocation
-queue (a JetStream stream mirroring the players queue's conventions) instead of publishing them, and a
-standalone allocator worker (`matchmaking/cmd/allocator-worker`, mirroring the matchmaking worker)
-dequeues each match, calls the external allocator, attaches the returned server endpoint to the match,
-and publishes the result to every seated player. The allocator worker keeps at most one in-flight
-allocation per match, retries a failing call a bounded number of times, and reports its work through
-spans and metrics under the `matchmaking-allocator` service name. When allocation fails persistently the
-match dissolves: every seated player is re-enqueued with a fresh wait budget and informed on their open
-`RequestMatch` stream (`MatchDissolved`), after which matchmaking proceeds as normal — no client
-reconnect logic required.
+Match completion is two-stage: a match publishes only once its game server is known. Matchmaking
+reconciles one worker and one allocation loop per configured queue; when a queue's registry
+configuration sets an allocator address, that queue's completed matches are enqueued onto the queue's
+durable allocation stream (a JetStream stream mirroring the players queue's per-queue conventions)
+instead of publishing them, and the queue's allocation loop dequeues each match, calls the external
+allocator, attaches the returned server endpoint to the match, and publishes the result to every
+seated player. Each allocation loop bounds in-flight allocations by the queue's configured allocator
+concurrency, retries a failing call up to the queue's allocation retry cap, and reports its work
+through spans and metrics under the `matchmaking-allocator` instrumentation scope. When allocation
+fails persistently the match dissolves: every seated player is re-enqueued with a fresh wait budget
+and informed on their open `RequestMatch` stream (`MatchDissolved`), after which matchmaking proceeds
+as normal — no client reconnect logic required.
 
 The allocation contract itself (`bricks.external.v1.allocator`) is implemented externally and
 independently of match composition: it is a single unary RPC that takes the match's information and
@@ -87,6 +88,6 @@ allocation request. The full implementer guide — request/response semantics, t
 failure handling, and observability expectations — lives in
 [docs/external-server-allocation.md](external-server-allocation.md).
 
-With no allocator address configured, the system degrades gracefully and the allocation stage does not
-exist: completed matches publish immediately with no server attached, exactly as before allocation
-existed, and the allocator worker exits without starting.
+With no allocator address configured for a queue, that queue degrades gracefully and the allocation
+stage does not exist: its completed matches publish immediately with no server attached, and no
+allocation loop is started for the queue.

@@ -5,10 +5,6 @@ configMapGenerator:
     namespace: bricks
     envs:
       - config.env
-  - name: allocator-worker-config
-    namespace: bricks
-    envs:
-      - allocator-worker.env
 images:
   - name: ghcr.io/purplepudding/bricks/matchmaking
     newTag: v0.29.0

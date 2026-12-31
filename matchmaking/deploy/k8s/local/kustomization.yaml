@@ -9,7 +9,3 @@ configMapGenerator:
     namespace: bricks
     envs:
       - config.env
-  - name: allocator-worker-config
-    namespace: bricks
-    envs:
-      - allocator-worker.env
