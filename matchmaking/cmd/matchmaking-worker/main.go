@@ -78,8 +78,10 @@ func main() {
 	// TODO(multi-queue): the supervisor constructs one worker per registry
 	// queue and builds the decider on the queue's team configuration; until
 	// it lands, this binary serves the default queue without teams — solo
-	// matches publish unlabelled, exactly as before (design D10).
-	decider, err := worker.NewDecider(cfg.ExternalAddr, nil)
+	// matches publish unlabelled, exactly as before (design D10). The queue
+	// identifier attributes the decider's external-call failure metrics to
+	// the queue it serves.
+	decider, err := worker.NewDecider(cfg.ExternalAddr, nil, registry.DefaultQueueID)
 	if err != nil {
 		slog.Error("failed to create match decider", "err", err)
 		return

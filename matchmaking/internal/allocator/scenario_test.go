@@ -351,7 +351,7 @@ func TestScenario_MatchQueuedAllocatedPublished(t *testing.T) {
 	// Decider seam over bufconn (the allocation seam is dialed below).
 	deciderSrv := grpc.NewServer()
 	externalv1.RegisterExternalMatchmakingSyncedPoolServiceServer(deciderSrv, &scenarioSyncStub{})
-	decider, err := worker.NewDeciderFromConn(ctx, serveBufconn(t, deciderSrv))
+	decider, err := worker.NewDeciderFromConn(ctx, serveBufconn(t, deciderSrv), scenarioQueueID)
 	require.NoError(t, err)
 
 	bus := newScenarioBus()
@@ -421,7 +421,7 @@ func TestScenario_AllocatorFailureDissolves(t *testing.T) {
 
 	deciderSrv := grpc.NewServer()
 	externalv1.RegisterExternalMatchmakingSyncedPoolServiceServer(deciderSrv, &scenarioSyncStub{})
-	decider, err := worker.NewDeciderFromConn(ctx, serveBufconn(t, deciderSrv))
+	decider, err := worker.NewDeciderFromConn(ctx, serveBufconn(t, deciderSrv), scenarioQueueID)
 	require.NoError(t, err)
 
 	bus := newScenarioBus()

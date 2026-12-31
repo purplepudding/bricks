@@ -125,6 +125,12 @@ const (
 type externalDecider struct {
 	client externalv1.ExternalMatchmakingSyncedPoolServiceClient
 
+	// queueID is the matchmaking queue this decider serves: the supervisor
+	// builds one external decider per registry queue, and the queue's
+	// identifier attributes the decider's external-call failure metrics to
+	// it (metrics are attributable to the queue each decision belongs to).
+	queueID string
+
 	// ctx is the decider's lifetime context: the pool sync stream and any
 	// reconnect attempt run under it. Cancelling ctx shuts the decider
 	// down.
@@ -171,6 +177,17 @@ func (d *externalDecider) LastPushedPoolVersion() uint64 {
 	return d.pushed
 }
 
+// recordCallError counts one failed external call, attributed to the RPC
+// that failed and to the queue the decider serves: external-service call
+// failures are a queue-attributable matchmaking metric, so the emission
+// carries the queue's identifier.
+func (d *externalDecider) recordCallError(ctx context.Context, rpc string) {
+	d.metrics.callErrors.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("rpc", rpc),
+		attribute.String("queue", d.queueID),
+	))
+}
+
 // Decide records the player's pool snapshot — pushing it on the sync stream
 // when it is newer than the last push — then submits the player and returns
 // the proposal. The submission runs on the caller's context so cancellation
@@ -195,7 +212,7 @@ func (d *externalDecider) Decide(ctx context.Context, player core.Player, pool *
 		Player: playerInfo(player),
 	})
 	if err != nil {
-		d.metrics.callErrors.Add(ctx, 1, metric.WithAttributes(attribute.String("rpc", rpcSubmit)))
+		d.recordCallError(ctx, rpcSubmit)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, fmt.Errorf("external matchmaking call failed: %w", err)
@@ -221,7 +238,7 @@ func (d *externalDecider) syncPool(ctx context.Context, pool *externalv1.MatchPo
 			// The stream is broken: record the break on the stream's span
 			// and end the generation, count the failed sync, and start
 			// healing in the background.
-			d.metrics.callErrors.Add(ctx, 1, metric.WithAttributes(attribute.String("rpc", rpcSync)))
+			d.recordCallError(ctx, rpcSync)
 			if d.streamSpan != nil {
 				d.streamSpan.RecordError(err)
 				d.streamSpan.SetStatus(codes.Error, err.Error())
@@ -281,7 +298,7 @@ func (d *externalDecider) reconnect() {
 			gen.RecordError(err)
 			gen.SetStatus(codes.Error, err.Error())
 			gen.End()
-			d.metrics.callErrors.Add(d.ctx, 1, metric.WithAttributes(attribute.String("rpc", rpcSync)))
+			d.recordCallError(d.ctx, rpcSync)
 			if backoff < maxReconnectBackoff {
 				backoff *= 2
 			}
@@ -327,8 +344,10 @@ func (d *externalDecider) reconnect() {
 // and gRPC stats metrics), opens the pool synchronization stream, and
 // returns an error if either fails — the worker fails loudly at startup
 // rather than silently degrading. The connection lives for the decider's
-// lifetime; the stream's lifetime is the process's.
-func NewDecider(externalAddr string, teams []registry.Team) (MatchDecider, error) {
+// lifetime; the stream's lifetime is the process's. The queueID attributes
+// the decider's external-call failure metrics to the queue it serves: the
+// supervisor builds one decider per registry queue.
+func NewDecider(externalAddr string, teams []registry.Team, queueID string) (MatchDecider, error) {
 	if externalAddr == "" {
 		return NewLocalStubDecider(teams), nil
 	}
@@ -336,7 +355,7 @@ func NewDecider(externalAddr string, teams []registry.Team) (MatchDecider, error
 	if err != nil {
 		return nil, fmt.Errorf("dial external matchmaking service %q: %w", externalAddr, err)
 	}
-	decider, err := newExternalDecider(context.Background(), cc)
+	decider, err := newExternalDecider(context.Background(), cc, queueID)
 	if err != nil {
 		_ = cc.Close()
 		return nil, err
@@ -350,15 +369,15 @@ func NewDecider(externalAddr string, teams []registry.Team) (MatchDecider, error
 // benchmark rig inject a bufconn connection and exercise the shipped path.
 // The pool synchronization stream is opened on ctx; a failure to open it is
 // returned as an error. Cancelling ctx shuts the decider down.
-func NewDeciderFromConn(ctx context.Context, cc *grpc.ClientConn) (MatchDecider, error) {
-	return newExternalDecider(ctx, cc)
+func NewDeciderFromConn(ctx context.Context, cc *grpc.ClientConn, queueID string) (MatchDecider, error) {
+	return newExternalDecider(ctx, cc, queueID)
 }
 
 // newExternalDecider builds the synced-pool decider on cc and opens the
 // pool synchronization stream, failing if the stream cannot open. The stream
 // gets a trace generation that ends when the stream breaks or the decider
 // shuts down.
-func newExternalDecider(ctx context.Context, cc *grpc.ClientConn) (*externalDecider, error) {
+func newExternalDecider(ctx context.Context, cc *grpc.ClientConn, queueID string) (*externalDecider, error) {
 	client := externalv1.NewExternalMatchmakingSyncedPoolServiceClient(cc)
 
 	// The stream's trace generation opens before the stream itself: the RPC
@@ -375,6 +394,7 @@ func newExternalDecider(ctx context.Context, cc *grpc.ClientConn) (*externalDeci
 
 	d := &externalDecider{
 		client:  client,
+		queueID: queueID,
 		ctx:     ctx,
 		tracer:  otel.Tracer(observabilityScope),
 		metrics: newDeciderMetrics(),

@@ -230,6 +230,44 @@ func TestRequestMatch_MatchFoundCarriesServer(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
+// TestRequestMatch_MatchFoundCarriesTeamLabels verifies every MatchFound
+// player entry carries the team label the player is seated in: a match
+// formed on the queue's teams tells each player where it sits. Players
+// seated without a team (the teamless match shape) carry an empty label.
+func TestRequestMatch_MatchFoundCarriesTeamLabels(t *testing.T) {
+	bus := &fakeBus{events: make(chan core.MatchEvent, 4)}
+	stream, _ := openRequestStream(t, &fakeMatchmaker{}, bus, emptyRegistry)
+
+	bus.events <- core.MatchEvent{
+		Match: core.Match{
+			MatchId: "m1",
+			Teams: []core.TeamSeats{
+				{Label: "red", Players: []core.Player{{ID: "p1", TeamLabel: "red"}, {ID: "p2", TeamLabel: "red"}}},
+				{Label: "blue", Players: []core.Player{{ID: "p3", TeamLabel: "blue"}}},
+				{Label: "solo", Players: []core.Player{{ID: "p4"}}},
+			},
+		},
+	}
+
+	resp, err := stream.Recv()
+	require.NoError(t, err)
+	found := resp.GetMatchFound()
+	require.NotNil(t, found, "the match event must arrive as MatchFound")
+	assert.Equal(t, "m1", found.MatchId)
+
+	// Every player entry carries its team label; the player seated without
+	// a team carries an empty one.
+	labels := map[string]string{}
+	for _, p := range found.Players {
+		labels[p.Id] = p.TeamLabel
+	}
+	assert.Equal(t, map[string]string{"p1": "red", "p2": "red", "p3": "blue", "p4": ""}, labels)
+
+	// The stream closes after the result: the player's server wait is over.
+	_, err = stream.Recv()
+	assert.ErrorIs(t, err, io.EOF)
+}
+
 // TestRequestMatch_DissolvedThenRematchOnOneStream verifies the dissolution
 // flow on a single stream: a dissolution event arrives as MatchDissolved and
 // the stream stays open; the player's next match — after being re-enqueued by

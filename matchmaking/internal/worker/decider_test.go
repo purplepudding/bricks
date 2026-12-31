@@ -126,7 +126,7 @@ func TestExternalDecider_SubmitPlayerOverBufconn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "")
 	require.NoError(t, err)
 
 	player := core.Player{
@@ -164,7 +164,7 @@ func TestExternalDecider_PoolPushOnVersionAdvance(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "")
 	require.NoError(t, err)
 
 	player := core.Player{ID: "p1", Address: "10.0.0.1:0", Latency: 20, Region: "test", CreatedAt: time.Now()}
@@ -206,7 +206,7 @@ func TestExternalDecider_SubmitPlayerCarriesExternalData(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "")
 	require.NoError(t, err)
 
 	blob := []byte(`{"tier":"gold"}`)
@@ -250,7 +250,7 @@ func TestExternalDecider_PoolSnapshotCarriesTeamOccupancy(t *testing.T) {
 		players:   make(chan core.Player, 2),
 		published: make(chan core.Match, 2),
 	}
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "")
 	require.NoError(t, err)
 	w := NewWorker(bus, decider, WorkerConfig{Teams: teams, QueueID: "occ", Concurrency: 1})
 	done := make(chan error, 1)
@@ -310,9 +310,9 @@ func TestExternalDecider_StreamsArePerQueue(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	deciderA, err := NewDeciderFromConn(ctx, connA)
+	deciderA, err := NewDeciderFromConn(ctx, connA, "queue-a")
 	require.NoError(t, err)
-	deciderB, err := NewDeciderFromConn(ctx, connB)
+	deciderB, err := NewDeciderFromConn(ctx, connB, "queue-b")
 	require.NoError(t, err)
 
 	// Queue A's decision: the version-1 pool pushes on A's stream and the
@@ -403,7 +403,7 @@ func TestExternalDecider_RecoversFromStreamBreak(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "")
 	require.NoError(t, err)
 
 	player := core.Player{ID: "p1", Address: "10.0.0.1:0", Latency: 20, Region: "test", CreatedAt: time.Now()}
@@ -481,7 +481,7 @@ resumption:
 // reports it (the worker fails loudly at startup rather than silently
 // degrading).
 func TestNewDecider_FailsLoudlyWhenStreamCannotOpen(t *testing.T) {
-	_, err := NewDecider("127.0.0.1:1", nil)
+	_, err := NewDecider("127.0.0.1:1", nil, "")
 	require.Error(t, err)
 	assert.Equal(t, codes.Unavailable, status.Code(err),
 		"an unreachable external service must surface as unavailable")

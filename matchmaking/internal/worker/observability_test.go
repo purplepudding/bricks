@@ -289,6 +289,33 @@ func int64HistogramCount(rm metricdata.ResourceMetrics, name string) uint64 {
 	return count
 }
 
+// histogramCountByAttr returns the total count recorded by a histogram's
+// (float64 or int64) data points carrying the given attribute key/value;
+// zero when absent. The queue-attribution assertions use it: the key
+// matchmaking metrics carry the queue they belong to.
+func histogramCountByAttr(rm metricdata.ResourceMetrics, name string, key, want string) uint64 {
+	agg, ok := metricLookup(rm, name)
+	if !ok {
+		return 0
+	}
+	var total uint64
+	switch h := agg.(type) {
+	case metricdata.Histogram[float64]:
+		for _, dp := range h.DataPoints {
+			if v, ok := dp.Attributes.Value(attribute.Key(key)); ok && v.AsString() == want {
+				total += dp.Count
+			}
+		}
+	case metricdata.Histogram[int64]:
+		for _, dp := range h.DataPoints {
+			if v, ok := dp.Attributes.Value(attribute.Key(key)); ok && v.AsString() == want {
+				total += dp.Count
+			}
+		}
+	}
+	return total
+}
+
 // traceIDFromTraceparent extracts the trace id from a W3C traceparent header
 // (version-trace-id-parent-id-flags).
 func traceIDFromTraceparent(tp string) string {
@@ -316,7 +343,7 @@ func TestExternalDecider_SubmitAndPushSpans(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "testq")
 	require.NoError(t, err)
 
 	player := core.Player{
@@ -386,7 +413,7 @@ func TestExternalDecider_SubmitFailureTracedAndCounted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "testq")
 	require.NoError(t, err)
 
 	player := core.Player{ID: "p1", Address: "10.0.0.1:0", Latency: 20, Region: "test", CreatedAt: time.Now()}
@@ -398,11 +425,14 @@ func TestExternalDecider_SubmitFailureTracedAndCounted(t *testing.T) {
 	submits := waitForSpans(t, exporter, "matchmaking.external.submit", 1, 2*time.Second)
 	assert.Equal(t, codes.Error, submits[0].Status().Code)
 
-	// ...and the failure is counted by rpc.
+	// ...and the failure is counted by rpc, attributed to the queue the
+	// decider serves.
 	rm := waitForMetrics(t, reader, func(rm metricdata.ResourceMetrics) bool {
 		return counterValue(rm, "bricks.matchmaking.external.call_errors", "rpc", rpcSubmit) >= 1
 	}, 2*time.Second)
 	assert.Equal(t, int64(1), counterValue(rm, "bricks.matchmaking.external.call_errors", "rpc", rpcSubmit))
+	assert.Equal(t, int64(1), counterValue(rm, "bricks.matchmaking.external.call_errors", "queue", "testq"),
+		"external-call failures are attributable to the queue")
 
 	// A subsequent decision succeeds and is still traced: one failed call
 	// never breaks the tracing of what follows.
@@ -437,7 +467,7 @@ func TestExternalDecider_StreamBreakSpanEvents(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "testq")
 	require.NoError(t, err)
 
 	player := core.Player{ID: "p1", Address: "10.0.0.1:0", Latency: 20, Region: "test", CreatedAt: time.Now()}
@@ -533,7 +563,7 @@ func TestWorker_DecisionSpanAndMatchMetrics(t *testing.T) {
 
 	stub := newSyncPoolStub()
 	conn := serveSyncStub(t, stub)
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "testq")
 	require.NoError(t, err)
 
 	bus := &fakeBus{
@@ -542,7 +572,8 @@ func TestWorker_DecisionSpanAndMatchMetrics(t *testing.T) {
 	}
 	// MatchSize 1: each accepted proposal publishes immediately, so the
 	// bus's publish is a clean signal that the player is fully seated.
-	w := NewWorker(bus, decider, WorkerConfig{MatchSize: 1, Concurrency: 1})
+	// The worker serves the "testq" queue: its metrics are attributable to it.
+	w := NewWorker(bus, decider, WorkerConfig{QueueID: "testq", MatchSize: 1, Concurrency: 1})
 
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
@@ -588,7 +619,7 @@ func TestWorker_DecisionSpanAndMatchMetrics(t *testing.T) {
 	// The match-cycle metrics: every seated player is matched and counted,
 	// the enqueue-to-publish wait is recorded, the decision round-trip is
 	// timed, and the pool version lag was recorded at decision time through
-	// the external seam.
+	// the external seam — every emission attributable to the worker's queue.
 	rm := waitForMetrics(t, reader, func(rm metricdata.ResourceMetrics) bool {
 		return counterSum(rm, "bricks.matchmaking.players.matched") == 2 &&
 			float64HistogramCount(rm, "bricks.matchmaking.time_to_match") == 2 &&
@@ -596,11 +627,19 @@ func TestWorker_DecisionSpanAndMatchMetrics(t *testing.T) {
 			int64HistogramCount(rm, "bricks.matchmaking.pool.version_lag") == 2
 	}, 2*time.Second)
 	assert.Equal(t, int64(2), counterSum(rm, "bricks.matchmaking.players.matched"))
+	assert.Equal(t, int64(2), counterValue(rm, "bricks.matchmaking.players.matched", "queue", "testq"),
+		"the matched counter is attributable to the queue")
 	count, sum := float64HistogramStats(rm, "bricks.matchmaking.time_to_match")
 	assert.Equal(t, uint64(2), count)
 	assert.Greater(t, sum, 0.0, "enqueue-to-publish wait must be positive")
 	assert.Equal(t, uint64(2), float64HistogramCount(rm, "bricks.matchmaking.decision.duration"))
 	assert.Equal(t, uint64(2), int64HistogramCount(rm, "bricks.matchmaking.pool.version_lag"))
+	assert.Equal(t, uint64(2), histogramCountByAttr(rm, "bricks.matchmaking.time_to_match", "queue", "testq"),
+		"time to match is attributable to the queue")
+	assert.Equal(t, uint64(2), histogramCountByAttr(rm, "bricks.matchmaking.decision.duration", "queue", "testq"),
+		"decision latency is attributable to the queue")
+	assert.Equal(t, uint64(2), histogramCountByAttr(rm, "bricks.matchmaking.pool.version_lag", "queue", "testq"),
+		"pool version lag is attributable to the queue")
 
 	cancel()
 	<-done
@@ -630,7 +669,7 @@ func TestWorker_RejectionSpanAndCounter(t *testing.T) {
 			Placements: []*externalv1.PlayerPlacement{{PlayerId: "someone-else"}},
 		}, nil
 	})
-	w := NewWorker(bus, decider, WorkerConfig{MatchSize: 2, Concurrency: 1, MaxRetries: 1})
+	w := NewWorker(bus, decider, WorkerConfig{QueueID: "testq", MatchSize: 2, Concurrency: 1, MaxRetries: 1})
 
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
@@ -643,11 +682,14 @@ func TestWorker_RejectionSpanAndCounter(t *testing.T) {
 		return w.RejectionsByReason()["not_seated"] == 2
 	}, 2*time.Second, 10*time.Millisecond)
 
-	// The rejection is counted by reason and traced with its outcome.
+	// The rejection is counted by reason and traced with its outcome; the
+	// counter emission is attributable to the worker's queue.
 	rm := waitForMetrics(t, reader, func(rm metricdata.ResourceMetrics) bool {
 		return counterValue(rm, "bricks.matchmaking.guardrail.rejections", "reason", reasonNotSeated) >= 2
 	}, 2*time.Second)
 	assert.Equal(t, int64(2), counterValue(rm, "bricks.matchmaking.guardrail.rejections", "reason", reasonNotSeated))
+	assert.Equal(t, int64(2), counterValue(rm, "bricks.matchmaking.guardrail.rejections", "queue", "testq"),
+		"guardrail rejections are attributable to the queue")
 
 	rejected := waitForSpans(t, exporter, "matchmaking.decide", 2, 2*time.Second)
 	for _, s := range rejected {
@@ -755,7 +797,7 @@ func TestExternalCallTraceContextPropagation(t *testing.T) {
 
 	// Opening the decider opens the pool sync stream: the stream arrives
 	// with the trace context of its generation span.
-	decider, err := NewDeciderFromConn(ctx, conn)
+	decider, err := NewDeciderFromConn(ctx, conn, "testq")
 	require.NoError(t, err)
 
 	player := core.Player{ID: "p1", Region: "test", CreatedAt: time.Now()}

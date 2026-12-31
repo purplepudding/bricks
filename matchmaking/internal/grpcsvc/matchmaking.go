@@ -142,7 +142,9 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 				continue
 			}
 			// Match received via subscription - send MatchFound response
-			// carrying the allocated server. A zero-value event (the stub
+			// carrying the allocated server. Every player entry carries its
+			// team label: the match is formed on the queue's teams, so the
+			// player learns where it sits. A zero-value event (the stub
 			// subscription ends without delivering) sends the empty result
 			// and closes the stream, preserving the enrollment flow's
 			// existing behavior.
@@ -150,7 +152,8 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 			var players []*matchmakingv1.Player
 			for _, player := range match.Players() {
 				players = append(players, &matchmakingv1.Player{
-					Id: player.ID,
+					Id:        player.ID,
+					TeamLabel: player.TeamLabel,
 				})
 			}
 			var server *matchmakingv1.Server
@@ -174,7 +177,8 @@ func (s *MatchmakingService) RequestMatch(req *matchmakingv1.RequestMatchRequest
 			var players []*matchmakingv1.Player
 			for _, p := range result {
 				players = append(players, &matchmakingv1.Player{
-					Id: p.ID,
+					Id:        p.ID,
+					TeamLabel: p.TeamLabel,
 				})
 			}
 

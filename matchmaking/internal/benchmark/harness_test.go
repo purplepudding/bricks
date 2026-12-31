@@ -81,7 +81,10 @@ func fleetInstancesUp(t *testing.T, ctx context.Context, n int) []benchmark.Flee
 		a1 := external.NewA1Server(fleetMatchSize)
 		externalv1.RegisterExternalMatchmakingSyncedPoolServiceServer(srv, a1)
 		conn := newBufconnConn(t, srv)
-		decider, err := worker.NewDeciderFromConn(ctx, conn)
+		// The fleet worker serves the harness's queue ("benchmark"); the
+		// decider is built for the same queue so its external-call failure
+		// metrics are attributed to it.
+		decider, err := worker.NewDeciderFromConn(ctx, conn, "benchmark")
 		require.NoError(t, err)
 		measured := benchmark.NewMeasuredDecider(decider)
 		instances = append(instances, benchmark.FleetInstance{Decider: measured, Stats: measured})
@@ -107,7 +110,10 @@ func TestHarness_SyncedPoolPlayersAccountedFor(t *testing.T) {
 	externalv1.RegisterExternalMatchmakingSyncedPoolServiceServer(srv, a1)
 	conn := newBufconnConn(t, srv)
 
-	decider, err := worker.NewDeciderFromConn(ctx, conn)
+	// The fleet worker serves the harness's queue ("benchmark"); the decider
+	// is built for the same queue so its external-call failure metrics are
+	// attributed to it.
+	decider, err := worker.NewDeciderFromConn(ctx, conn, "benchmark")
 	require.NoError(t, err)
 	measured := benchmark.NewMeasuredDecider(decider)
 

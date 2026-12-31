@@ -145,7 +145,7 @@ func syncedPoolFactory(ctx context.Context, cfg benchmark.Config, delay external
 	if err != nil {
 		return benchmark.FleetInstance{}, nil, err
 	}
-	decider, err := worker.NewDeciderFromConn(ctx, conn)
+	decider, err := worker.NewDeciderFromConn(ctx, conn, "benchmark")
 	if err != nil {
 		_ = conn.Close()
 		srv.GracefulStop()

@@ -272,7 +272,7 @@ func TestLocalStubDeciderTeamAssignment(t *testing.T) {
 // address disables the seam: the local strategy is used and no external
 // service is dialed.
 func TestNewDeciderEmptyAddressUsesLocalStrategy(t *testing.T) {
-	decider, err := NewDecider("", nil)
+	decider, err := NewDecider("", nil, "")
 	require.NoError(t, err)
 	_, ok := decider.(*LocalStubDecider)
 	require.True(t, ok, "empty external address must select the local strategy")

@@ -140,6 +140,15 @@ func NewWorker(bus core.MatchmakingBus, decider MatchDecider, cfg WorkerConfig, 
 	return w
 }
 
+// queueAttr returns the attribute tying this worker's metric emissions to
+// the queue they belong to: every worker serves exactly one queue, and the
+// key matchmaking metrics are attributable to the queue each decision
+// belongs to (design D11 — the queue's registry configuration drives the
+// worker, and its identifier rides the emissions).
+func (w *Worker) queueAttr() attribute.KeyValue {
+	return attribute.String("queue", w.cfg.QueueID)
+}
+
 // Run starts the worker loop. It continuously dequeues players and issues
 // match decisions concurrently (bounded by Concurrency), keeping multiple
 // decisions in flight; accepted proposals are published and the pool snapshot
@@ -221,14 +230,15 @@ func (w *Worker) Run(ctx context.Context) error {
 					lag = int64(pool.GetVersion() - pushed)
 				}
 			}
-			w.metrics.versionLag.Record(ctx, lag)
+			w.metrics.versionLag.Record(ctx, lag, metric.WithAttributes(w.queueAttr()))
 
 			start := time.Now()
 			proposal, err := w.decider.Decide(ctx, player, pool)
 			if err == nil {
 				// Decider round-trip latency (successful decisions; failures
 				// are counted by external.call_errors instead).
-				w.metrics.duration.Record(ctx, float64(time.Since(start).Microseconds())/1000)
+				w.metrics.duration.Record(ctx, float64(time.Since(start).Microseconds())/1000,
+					metric.WithAttributes(w.queueAttr()))
 			}
 
 			select {
@@ -426,9 +436,10 @@ func (w *Worker) handleDecision(ctx context.Context, res decisionResult) {
 			// preserved across re-enqueues, so CreatedAt is the original enqueue.
 			seated := match.Players()
 			for _, p := range seated {
-				w.metrics.timeToMatch.Record(ctx, float64(time.Since(p.CreatedAt).Microseconds())/1000)
+				w.metrics.timeToMatch.Record(ctx, float64(time.Since(p.CreatedAt).Microseconds())/1000,
+					metric.WithAttributes(w.queueAttr()))
 			}
-			w.metrics.matched.Add(ctx, int64(len(seated)))
+			w.metrics.matched.Add(ctx, int64(len(seated)), metric.WithAttributes(w.queueAttr()))
 		}
 	}
 	// Propagate the updated pool immediately on acceptance (never a periodic
@@ -772,8 +783,12 @@ func (w *Worker) matchCompleteLocked(merged []core.Player) bool {
 func (w *Worker) prepareRejectionLocked(ctx context.Context, player core.Player, reason string) *core.Player {
 	w.rejections[reason]++
 	// Mirror the in-process counter on the OTel counter at the same
-	// increment point (design D5).
-	w.metrics.rejections.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", reason)))
+	// increment point (design D5), attributed to the reason and to the
+	// queue the rejection belongs to.
+	w.metrics.rejections.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("reason", reason),
+		w.queueAttr(),
+	))
 
 	attempts := w.retries[player.ID]
 	if attempts >= w.maxRetries() {

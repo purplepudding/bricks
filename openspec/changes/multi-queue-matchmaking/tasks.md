@@ -33,7 +33,7 @@
 - [x] 6.2 Enforce teams at the guardrail: placement label must be configured for the queue, no team exceeds its size, party count ≤ `sum(teams)`; match seats keyed by team label; a match is complete when every team is full; verify with unit tests for each rejection reason and a publish-when-all-teams-full scenario
 - [x] 6.3 Extend the decider: `SubmitPlayer` carries `PlayerInfo.external_data`; `SyncPool` runs against the queue's own endpoint with per-team occupancy in snapshots; verify with unit tests against a fake external service: blob arrives, occupancy is present, and streams are per queue
 - [x] 6.4 Rework the allocator worker into a per-queue allocation loop: consume `matchmaking.allocation.{queue_id}`, call that queue's allocator with seated players carrying their external data, apply the queue's allocation retry cap, dissolve on cap exhaustion; verify with unit tests: blob on the allocation request, cap from config, dissolution on exhaustion
-- [ ] 6.5 Carry team labels on `MatchFound` player entries and attribute metrics to the queue; verify with unit tests: `MatchFound` construction includes labels and metric emission carries the queue identifier
+- [x] 6.5 Carry team labels on `MatchFound` player entries and attribute metrics to the queue; verify with unit tests: `MatchFound` construction includes labels and metric emission carries the queue identifier
 
 ## 7. Supervisor and retirement
 
