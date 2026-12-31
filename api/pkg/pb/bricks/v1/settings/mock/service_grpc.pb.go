@@ -82,6 +82,26 @@ func (mr *MockServiceSettingsServiceClientMockRecorder) SetServiceSettings(ctx, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetServiceSettings", reflect.TypeOf((*MockServiceSettingsServiceClient)(nil).SetServiceSettings), varargs...)
 }
 
+// WatchServiceSettings mocks base method.
+func (m *MockServiceSettingsServiceClient) WatchServiceSettings(ctx context.Context, in *settings.WatchServiceSettingsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[settings.WatchServiceSettingsResponse], error) {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, in}
+	for _, a := range opts {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "WatchServiceSettings", varargs...)
+	ret0, _ := ret[0].(grpc.ServerStreamingClient[settings.WatchServiceSettingsResponse])
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// WatchServiceSettings indicates an expected call of WatchServiceSettings.
+func (mr *MockServiceSettingsServiceClientMockRecorder) WatchServiceSettings(ctx, in any, opts ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, in}, opts...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WatchServiceSettings", reflect.TypeOf((*MockServiceSettingsServiceClient)(nil).WatchServiceSettings), varargs...)
+}
+
 // MockServiceSettingsServiceServer is a mock of ServiceSettingsServiceServer interface.
 type MockServiceSettingsServiceServer struct {
 	ctrl     *gomock.Controller
@@ -134,6 +154,20 @@ func (m *MockServiceSettingsServiceServer) SetServiceSettings(arg0 context.Conte
 func (mr *MockServiceSettingsServiceServerMockRecorder) SetServiceSettings(arg0, arg1 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetServiceSettings", reflect.TypeOf((*MockServiceSettingsServiceServer)(nil).SetServiceSettings), arg0, arg1)
+}
+
+// WatchServiceSettings mocks base method.
+func (m *MockServiceSettingsServiceServer) WatchServiceSettings(arg0 *settings.WatchServiceSettingsRequest, arg1 grpc.ServerStreamingServer[settings.WatchServiceSettingsResponse]) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WatchServiceSettings", arg0, arg1)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WatchServiceSettings indicates an expected call of WatchServiceSettings.
+func (mr *MockServiceSettingsServiceServerMockRecorder) WatchServiceSettings(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WatchServiceSettings", reflect.TypeOf((*MockServiceSettingsServiceServer)(nil).WatchServiceSettings), arg0, arg1)
 }
 
 // mustEmbedUnimplementedServiceSettingsServiceServer mocks base method.
