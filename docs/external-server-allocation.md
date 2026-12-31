@@ -53,11 +53,15 @@ with:
     server per match, and the idempotency obligation (below) hangs off it.
   - `players` — the seated players, as `PlayerInfo` from the external
     matchmaking contract (`id`, `address`, `latency_ms`, `region`,
-    `queued_at_unix_ms`). **Read-only input**: Bricks collected it; you
-    consume it. Never expect to modify Bricks state through these fields.
-    You may use them to place the match (region/latency-aware placement is
-    exactly what they enable), but the roster itself is Bricks'
-    authoritative state — do not echo it back or mutate it.
+    `queued_at_unix_ms`, and `external_data`). **Read-only input**: Bricks
+    collected it; you consume it. Never expect to modify Bricks state
+    through these fields. You may use them to place the match — region/
+    latency-aware placement is exactly what the address and latency fields
+    enable, and `external_data` is the player's opaque enrollment blob:
+    Bricks never interprets it and rides it to seated players untouched,
+    so it carries whatever the player's client supplied at enrollment. The
+    roster itself is Bricks' authoritative state — do not echo it back or
+    mutate it.
 - **`AllocateServerResponse`** — the match back with its allocated server:
   - `match_id` — echoed from the request. Bricks verifies the response
     answers the allocation it issued and rejects mismatches.

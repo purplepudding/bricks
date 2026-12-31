@@ -42,19 +42,28 @@ All messages are defined in the proto file. The fields an implementer works
 with:
 
 - **`PlayerInfo`** — read-only input about one player: `id`, `address`,
-  `latency_ms`, `region`, `queued_at_unix_ms`. Bricks collects it; the service
-  consumes it. Never expect to modify Bricks state through these fields.
+  `latency_ms`, `region`, `queued_at_unix_ms`, and `external_data` — the
+  opaque enrollment blob the player provided at enrollment (capped at
+  64 KiB). Bricks never interprets the blob; it is read-only passthrough
+  for whatever your service's enrollment flow designed it to carry. Never
+  expect to modify Bricks state through these fields.
 - **`MatchInfo`** — an open match Bricks holds: `match_id`, the seated
-  `players`, and `party_count` (the figure to compare against the configured
-  match size when deciding whether the match has room).
+  `players`, `party_count`, and `teams` — one `TeamOccupancy` per team the
+  match seats, each carrying the team's `label`, its configured `size`, and
+  how many players are `seated` on it. The occupancy is what tells you which
+  teams a match has and which still have room; `party_count` is the
+  match-wide figure.
 - **`MatchPool`** — a *full* snapshot of the open pool with a `version` that
   increases monotonically with every propagation. Because each snapshot is
   complete, applying the newest snapshot heals any gap left by missed updates.
   Note that completed matches may remain visible in snapshots: a full match
-  (`party_count` equal to the configured match size) simply has no room.
-- **`PlayerPlacement`** — seats one player (`player_id`); `team_index` is
-  always 0 until a team or server allocator exists. Server placement for
-  completed matches is a separate contract — see the
+  (every team seated to its size) simply has no room.
+- **`PlayerPlacement`** — seats one player (`player_id`) on a team:
+  `team_label` names the team the player is placed on, and must be one of
+  the teams configured for the player's queue (see `MatchInfo.teams` for
+  the queue's teams and their occupancy). Bricks rejects placements naming
+  an unconfigured label or seating beyond a team's size. Server placement
+  for completed matches is a separate contract — see the
   [external server allocation guide](external-server-allocation.md).
 - **`ProposedMatchUpdate`** — a proposed placement decision: a `match_id` plus
   the `placements` this decision seats. Placements are a **delta**, not a full
@@ -62,9 +71,11 @@ with:
   `match_id` asks Bricks to seat the placements as a new match**; a non-empty
   id references an open match from the pool view to fill.
 
-The configured match size is a Bricks deployment setting (the worker's
-`match_size` config, default 2); the reference server receives it at
-construction. Your implementation needs it to decide whether a match has room.
+A queue's match size is not a knob — it is derived from the queue's team
+configuration: the sum of the team sizes. The reference server receives the
+total at construction; your implementation reads per-team sizes and
+occupancy from `MatchInfo.teams` to decide whether a match, or a team
+within it, has room.
 
 ## `SubmitPlayer` semantics
 
@@ -79,10 +90,10 @@ One unary call per player decision. The obligations:
   imposes **no per-call deadline** — design your response budget accordingly.
 - **One proposal per player**: the response carries the proposal for *this*
   player. A player receives exactly one match result: Bricks publishes the
-  match when it becomes complete (or immediately, for the empty-match-id
-  per-player shape).
-- **Read-only input**: the player fields are input only; decide from them plus
-  your pool view.
+  match when it becomes complete — every team seated to its size (or
+  immediately, for the empty-match-id per-player shape).
+- **Read-only input**: the player fields are input only — including the
+  opaque `external_data` blob — decide from them plus your pool view.
 - **"No decision yet"**: returning an empty proposal (no placements) is
   Bricks' "this player could not be seated yet" signal — the player is
   re-enqueued for another attempt (up to the retry cap; see *Validation and
@@ -140,17 +151,19 @@ configuration before accepting it:
 |-------|------------------|---------|
 | The proposal must seat the player it was made for | `not_seated` | Otherwise the player would be lost (dequeued, never matched, never re-enqueued). |
 | Every referenced player must still be waiting | `membership` | A referenced player was seated by another accepted proposal or left the queue since your snapshot. |
-| The merged party must not exceed the match size | `capacity` | Your view said a match had room; Bricks' authoritative state says it is full (another claimant won the seat first). |
+| The merged party must not exceed the match size | `capacity` | The match size is the sum of the queue's team sizes; your view said the match had room, Bricks' authoritative state says it is full (another claimant won the seat first). |
+| The placement's team label must be configured for the player's queue | `team_label` | The proposal seats the player on a team the queue does not define (typo, stale view, or a proposal meant for another queue). |
+| No team may exceed its configured size | `team_capacity` | Your view said the team had room; Bricks' authoritative state says the team is full (another claimant won the seat first). |
 | No referenced player may be claimed by another in-flight decision | `collision` | Two concurrent decisions both saw a pool without each other's pending match; the check prevents double-use. |
 
 **What rejection means for the player**: a rejected proposal does not fail the
 submission (the response was already returned) — Bricks re-enqueues the player
-preserving its original wait time and submits it again, up to a per-worker
-retry cap (default 3), after which the player is dropped as timed out. In
-fleet deployments (several Bricks workers sharing one authoritative pool),
-seat races between instances surface as `capacity` rejections; the losing
-player simply retries, and match ids are unique across instances so proposals
-never conflict on identifiers.
+preserving its original wait time and submits it again, up to the retry cap
+configured for the queue (default 3), after which the player is dropped as
+timed out. In fleet deployments (several Bricks workers sharing one
+authoritative pool), seat races between instances surface as `capacity` or
+`team_capacity` rejections; the losing player simply retries, and match ids
+are unique across instances so proposals never conflict on identifiers.
 
 Validation is the safety net for stale or misbehaving views, not a substitute
 for deciding well: rejections cost players retry rounds and tail latency.

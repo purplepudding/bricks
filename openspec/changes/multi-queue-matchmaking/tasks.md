@@ -21,7 +21,7 @@
 - [x] 4.1 Add `queue_id` and `external_data` to `RequestMatchRequest` and `team_label` to `Player` in the player-facing matchmaking proto; regenerate; verify with `mage gen`, `go build ./...`, and gateway compilation (changes are additive)
 - [x] 4.2 Update the external matchmaking contract: `PlayerInfo.external_data` (additive), `PlayerPlacement` field 2 `team_index` → `team_label` (in-place replacement), `MatchInfo.teams` with `TeamOccupancy`; confirm before the replacement that no deployed external consumers exist (contract is ~1 day old), then regenerate; verify with `go build ./...`
 - [x] 4.3 Update allocator proto doc comments for external-data passthrough (no field changes — the blob rides `PlayerInfo` on seated players); regenerate; verify with `go build ./...` and the updated proto doc comments
-- [ ] 4.4 Update the implementer guides `docs/external-matchmaking.md` (team-labelled placements, team-aware validation including label validity and per-team capacity, external data as read-only input, per-team pool occupancy) and `docs/external-server-allocation.md` (external data on seated players); verify by reviewing both guides against the regenerated contracts
+- [x] 4.4 Update the implementer guides `docs/external-matchmaking.md` (team-labelled placements, team-aware validation including label validity and per-team capacity, external data as read-only input, per-team pool occupancy) and `docs/external-server-allocation.md` (external data on seated players); verify by reviewing both guides against the regenerated contracts
 
 ## 5. Enrollment path
 
