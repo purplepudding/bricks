@@ -28,6 +28,8 @@ type fakeBus struct {
 	requeued []core.Player
 	// queuedPlayers is the snapshot ListQueuedPlayers returns.
 	queuedPlayers []core.Player
+	// removed records the players the leaver cleanup removed.
+	removed []string
 }
 
 var _ core.MatchmakingBus = (*fakeBus)(nil)
@@ -94,6 +96,9 @@ func (f *fakeBus) DequeueMatchAwaitingAllocation(ctx context.Context, _ string) 
 }
 
 func (f *fakeBus) RemovePlayer(ctx context.Context, _, playerID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, playerID)
 	return nil
 }
 
@@ -110,6 +115,16 @@ func (f *fakeBus) RequeuedPlayers() []core.Player {
 	defer f.mu.Unlock()
 	out := make([]core.Player, len(f.requeued))
 	copy(out, f.requeued)
+	return out
+}
+
+// RemovedPlayers returns the player ids the bus received via RemovePlayer
+// (leaver cleanups).
+func (f *fakeBus) RemovedPlayers() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.removed))
+	copy(out, f.removed)
 	return out
 }
 
@@ -138,7 +153,7 @@ func TestWorker_ConsumeFindPlacePublish(t *testing.T) {
 		return &externalv1.ProposedMatchUpdate{
 			Placements: []*externalv1.PlayerPlacement{{PlayerId: player.ID}},
 		}, nil
-	}), WorkerConfig{QueueSize: 100, MatchSize: 2, Concurrency: 1})
+	}), WorkerConfig{MatchSize: 2, Concurrency: 1})
 
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()

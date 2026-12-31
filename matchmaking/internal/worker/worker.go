@@ -9,6 +9,7 @@ import (
 
 	externalv1 "github.com/purplepudding/bricks/api/pkg/pb/bricks/external/v1/matchmaking"
 	"github.com/purplepudding/bricks/matchmaking/internal/core"
+	"github.com/purplepudding/bricks/matchmaking/internal/registry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -24,25 +25,34 @@ const (
 	reasonNotSeated  = "not_seated" // the proposal does not seat the player it was made for
 )
 
-// defaultMaxRetries is the default cap on re-enqueues after a proposal is
-// rejected; a player exceeding the cap is dropped as timed out.
-const defaultMaxRetries = 3
-
-// WorkerConfig holds the configuration for the matchmaking worker.
+// WorkerConfig holds the configuration for the matchmaking worker. The knobs
+// come from the queue's registry configuration (design D11): the supervisor
+// builds one config per registry queue with WorkerConfigFromQueue, so a
+// queue's player retry cap, leaver timeout/patchiness, and worker concurrency
+// apply to its worker without a redeploy. The dead static-config mirrors
+// (queue size, NATS URL) are gone — the worker never read them.
 type WorkerConfig struct {
-	QueueSize        int32
-	MatchSize        int32
-	Concurrency      int32
-	NATSURL          string
+	// MatchSize is the number of players a complete match on the queue
+	// needs. It is not a knob: the registry derives it from the team
+	// composition (design D8).
+	MatchSize int32
+	// Concurrency bounds the number of decisions in flight for the queue;
+	// it is the queue's worker_concurrency knob.
+	Concurrency int32
+	// LeaverTimeout is how long a player may wait on the queue before the
+	// worker's leaver sweep removes it; LeaverPatchiness is the sweep's
+	// tick interval. Both are the queue's leaver knobs (design D7).
 	LeaverTimeout    time.Duration
 	LeaverPatchiness time.Duration
 	// QueueID is the matchmaking queue this worker serves: every queue
 	// operation (player dequeue, re-enqueue, allocation enqueue, queue
-	// listing) is scoped to it (design D7). The supervisor constructs one
-	// worker per registry queue; a single worker never crosses queues.
+	// listing, leaver sweep) is scoped to it (design D7). The supervisor
+	// constructs one worker per registry queue; a single worker never
+	// crosses queues.
 	QueueID string
 	// MaxRetries caps how often a player may be re-enqueued after its
-	// proposed match update is rejected; zero selects defaultMaxRetries.
+	// proposed match update is rejected; zero selects the registry's
+	// default player retry cap.
 	MaxRetries int32
 	// AllocatorAddr is the address of the external server allocation
 	// service. Non-empty enables allocation: a completed tracked match is
@@ -137,6 +147,11 @@ func (w *Worker) Run(ctx context.Context) error {
 
 	go w.applyResults(ctx, results)
 
+	// The leaver sweep is the queue-scoped counterpart of the former
+	// service-level cleanup goroutine (design D7): each worker removes
+	// its own queue's leavers with the queue's timeout and patchiness.
+	go w.sweepLeavers(ctx)
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -212,6 +227,63 @@ func (w *Worker) Run(ctx context.Context) error {
 				span.End()
 			}
 		}(player, pool)
+	}
+}
+
+// sweepLeavers periodically removes players that have been waiting on the
+// worker's queue longer than the queue's leaver timeout (design D7) — the
+// queue-scoped counterpart of the former service-level cleanup goroutine,
+// driven by the queue's own knobs (design D11). It stops with the worker.
+// A queue whose leaver knobs are non-positive runs no sweep: registry
+// parsing defaults every unset knob, so a non-positive value only arrives
+// from manually constructed configs (benchmark harnesses, tests) that
+// intentionally leave leaver cleanup off.
+func (w *Worker) sweepLeavers(ctx context.Context) {
+	if w.cfg.LeaverTimeout <= 0 || w.cfg.LeaverPatchiness <= 0 {
+		slog.Debug("leaver sweep disabled: non-positive leaver knobs",
+			"queue", w.cfg.QueueID,
+			"leaver_timeout", w.cfg.LeaverTimeout.String(),
+			"leaver_patchiness", w.cfg.LeaverPatchiness.String())
+		return
+	}
+
+	ticker := time.NewTicker(w.cfg.LeaverPatchiness)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.removeLeavers(ctx)
+		}
+	}
+}
+
+// removeLeavers removes the players that have been waiting on the worker's
+// queue longer than the queue's leaver timeout. The queue listing is the
+// source of truth for who is waiting; CreatedAt preserves wait time across
+// re-enqueues, so the age is the original enqueue time.
+func (w *Worker) removeLeavers(ctx context.Context) {
+	players, err := w.bus.ListQueuedPlayers(ctx, w.cfg.QueueID)
+	if err != nil {
+		slog.Error("leaver sweep: failed to list queued players",
+			"queue", w.cfg.QueueID, "err", err)
+		return
+	}
+
+	now := time.Now()
+	for _, player := range players {
+		if now.Sub(player.CreatedAt) <= w.cfg.LeaverTimeout {
+			continue
+		}
+		if err := w.bus.RemovePlayer(ctx, w.cfg.QueueID, player.ID); err != nil {
+			slog.Error("leaver sweep: failed to remove player",
+				"queue", w.cfg.QueueID, "player", player.ID, "err", err)
+			continue
+		}
+		slog.Info("leaver sweep: removed waiting player",
+			"queue", w.cfg.QueueID, "player", player.ID, "waited", now.Sub(player.CreatedAt))
 	}
 }
 
@@ -682,7 +754,10 @@ func (w *Worker) maxMatchSize() int {
 
 func (w *Worker) maxRetries() int {
 	if w.cfg.MaxRetries <= 0 {
-		return defaultMaxRetries
+		// The registry is the source of truth for the default (design
+		// D11); this fallback serves manually constructed configs that
+		// leave the knob unset (benchmark harnesses, tests).
+		return int(registry.DefaultPlayerRetryCap)
 	}
 	return int(w.cfg.MaxRetries)
 }

@@ -53,7 +53,6 @@ func RunFleet(ctx context.Context, cfg Config, instances []FleetInstance) (*Resu
 	var workers []*worker.Worker
 	for _, inst := range instances {
 		w := worker.NewWorker(bus, inst.Decider, worker.WorkerConfig{
-			QueueSize:   int32(cfg.Players),
 			MatchSize:   cfg.MatchSize,
 			Concurrency: cfg.Concurrency,
 			MaxRetries:  cfg.MaxRetries,

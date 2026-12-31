@@ -58,10 +58,8 @@ func main() {
 		return
 	}
 	wcfg := worker.WorkerConfig{
-		QueueSize:        cfg.QueueSize,
 		MatchSize:        cfg.MatchSize,
 		Concurrency:      cfg.WorkerConcurrency,
-		NATSURL:          cfg.NATS.URL,
 		LeaverTimeout:    leaverTimeout,
 		LeaverPatchiness: leaverPatchiness,
 		// Empty disables allocation (design D6): completed matches publish
